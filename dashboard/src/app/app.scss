@@ -1,0 +1,72 @@
+.shell-container {
+  height: 100%;
+}
+
+.shell-sidenav {
+  width: 248px;
+  border-right: 1px solid var(--tf-border);
+  background: var(--tf-surface-elevated);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--tf-border);
+}
+
+.brand-icon {
+  color: var(--mat-sys-primary);
+}
+
+.brand-name {
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.brand-subtitle {
+  font-size: 0.75rem;
+  color: var(--tf-text-muted);
+}
+
+.active-link {
+  background: rgba(37, 99, 235, 0.08);
+  font-weight: 500;
+}
+
+.shell-content {
+  display: flex;
+  flex-direction: column;
+  background: var(--tf-surface-canvas);
+}
+
+.shell-toolbar {
+  border-bottom: 1px solid var(--tf-border);
+  background: var(--tf-surface-elevated);
+  height: 56px;
+}
+
+.toolbar-title {
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+.spacer {
+  flex: 1 1 auto;
+}
+
+.phase-badge {
+  font-size: 0.75rem;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--tf-border);
+  color: var(--tf-text-muted);
+}
+
+.page-body {
+  padding: 24px;
+  flex: 1 1 auto;
+}

@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "taskforge-backend"
+version = "0.1.0"
+description = "TaskForge Django control plane and PostgreSQL job engine"
+requires-python = ">=3.12"
+dependencies = [
+    "django>=5.1,<5.2",
+    "djangorestframework>=3.15,<3.16",
+    "djangorestframework-simplejwt>=5.3,<6.0",
+    "channels>=4.1,<5.0",
+    "uvicorn[standard]>=0.30,<1.0",
+    "psycopg[binary]>=3.2,<4.0",
+    "structlog>=24.4,<26.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3,<9.0",
+    "pytest-django>=4.9,<5.0",
+    "ruff>=0.7,<1.0",
+    "mypy>=1.11,<2.0",
+    "django-stubs[compatible-mypy]>=5.1,<5.2",
+    "djangorestframework-stubs>=3.15,<3.16",
+]
+
+[tool.setuptools.packages.find]
+include = ["config*", "forge*", "api*", "demo_tasks*"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings.dev"
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "--strict-markers -ra"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["."]
+extend-exclude = ["*/migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "DJ", "T20"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "S105", "S106"]
+"config/settings/dev.py" = ["S105"]
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
+strict = true
+warn_unused_ignores = true
+exclude = ["tests/", "migrations/"]
+
+[[tool.mypy.overrides]]
+module = ["channels.*"]
+ignore_missing_imports = true
+
+[tool.django-stubs]
+django_settings_module = "config.settings.dev"

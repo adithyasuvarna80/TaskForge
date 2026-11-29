@@ -1,0 +1,121 @@
+<div class="health-page">
+  <div class="page-header">
+    <div>
+      <h1>System Health</h1>
+      <p class="subtitle">Control-plane API liveness and PostgreSQL readiness diagnostics</p>
+    </div>
+    <button
+      mat-flat-button
+      color="primary"
+      type="button"
+      (click)="checkHealth()"
+      [disabled]="status() === 'loading'"
+    >
+      <mat-icon>refresh</mat-icon>
+      Re-check
+    </button>
+  </div>
+
+  @if (status() === 'loading') {
+    <mat-card class="status-card status-loading" appearance="outlined">
+      <mat-card-content class="loading-content">
+        <mat-spinner diameter="36"></mat-spinner>
+        <div>
+          <div class="status-title">Checking API connection…</div>
+          <div class="status-detail">Probing <code>/healthz</code> and <code>/readyz</code></div>
+        </div>
+      </mat-card-content>
+    </mat-card>
+  } @else if (status() === 'connected') {
+    <div class="cards-grid">
+      <mat-card class="status-card status-ok" appearance="outlined">
+        <mat-card-header>
+          <mat-icon mat-card-avatar class="icon-ok">check_circle</mat-icon>
+          <mat-card-title>API Connected</mat-card-title>
+          <mat-card-subtitle>GET /healthz</mat-card-subtitle>
+        </mat-card-header>
+        <mat-card-content>
+          <dl class="meta-list">
+            <dt>Liveness Status</dt>
+            <dd>
+              <code>{{ healthPayload()?.status }}</code>
+            </dd>
+            <dt>Last Verified</dt>
+            <dd>{{ lastCheckedAt() | date: 'medium' }}</dd>
+          </dl>
+        </mat-card-content>
+      </mat-card>
+
+      <mat-card
+        class="status-card"
+        [class.status-ok]="readinessOk() === true"
+        [class.status-warn]="readinessOk() === false"
+        appearance="outlined"
+      >
+        <mat-card-header>
+          <mat-icon
+            mat-card-avatar
+            [class.icon-ok]="readinessOk() === true"
+            [class.icon-warn]="readinessOk() === false"
+          >
+            {{ readinessOk() ? 'storage' : 'warning' }}
+          </mat-icon>
+          <mat-card-title>
+            {{ readinessOk() ? 'Database Ready' : 'Database Unavailable' }}
+          </mat-card-title>
+          <mat-card-subtitle>GET /readyz (PostgreSQL 16)</mat-card-subtitle>
+        </mat-card-header>
+        <mat-card-content>
+          <dl class="meta-list">
+            <dt>Readiness</dt>
+            <dd>
+              <code>{{ readinessPayload()?.status }}</code>
+            </dd>
+            <dt>PostgreSQL</dt>
+            <dd>
+              <code>{{ readinessPayload()?.database }}</code>
+            </dd>
+          </dl>
+        </mat-card-content>
+      </mat-card>
+
+      <mat-card class="status-card" appearance="outlined">
+        <mat-card-header>
+          <mat-icon mat-card-avatar class="icon-muted">bolt</mat-icon>
+          <mat-card-title>Realtime Event Bus</mat-card-title>
+          <mat-card-subtitle>WebSocket /ws/events</mat-card-subtitle>
+        </mat-card-header>
+        <mat-card-content>
+          <dl class="meta-list">
+            <dt>Stream State</dt>
+            <dd>
+              <code>{{ events.connectionState() }}</code>
+            </dd>
+            <dt>Target Phase</dt>
+            <dd>Phase 5 &amp; 6</dd>
+          </dl>
+        </mat-card-content>
+      </mat-card>
+    </div>
+  } @else {
+    <mat-card class="status-card status-error" appearance="outlined">
+      <mat-card-header>
+        <mat-icon mat-card-avatar class="icon-error">error</mat-icon>
+        <mat-card-title>API Disconnected</mat-card-title>
+        <mat-card-subtitle>GET /healthz failed</mat-card-subtitle>
+      </mat-card-header>
+      <mat-card-content>
+        <p class="error-message">{{ errorMessage() }}</p>
+        <p class="hint">
+          Verify the Django ASGI service is running on port 8000 and the Angular dev proxy is
+          active.
+        </p>
+      </mat-card-content>
+      <mat-card-actions>
+        <button mat-stroked-button color="warn" type="button" (click)="checkHealth()">
+          Retry Connection
+        </button>
+      </mat-card-actions>
+    </mat-card>
+  }
+</div>
