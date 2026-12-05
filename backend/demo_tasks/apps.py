@@ -10,3 +10,7 @@ class DemoTasksConfig(AppConfig):
 
     default_auto_field = "django.db.models.BigAutoField"
     name = "demo_tasks"
+
+    def ready(self) -> None:
+        """Register built-in demo tasks when Django initializes."""
+        import demo_tasks.tasks  # noqa: F401
