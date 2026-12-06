@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import importlib
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,68 @@ def test_sqlite_database_url_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
         build_postgres_database_config()
 
 
+def test_database_url_parses_sslmode_and_db_ssl_require(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neon/production PostgreSQL TLS sslmode is preserved or applied cleanly."""
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://tf_user:strong_pass@ep-cool-pool.us-east-2.aws.neon.tech:5432/taskforge?sslmode=require",
+    )
+    cfg = build_postgres_database_config()
+    assert cfg["ENGINE"] == "django.db.backends.postgresql"
+    assert cfg["OPTIONS"]["sslmode"] == "require"
+
+
+def test_prod_settings_rejects_dev_secret_and_missing_allowed_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Production settings module rejects weak secrets or empty ALLOWED_HOSTS."""
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://tf_user:strong_pass@db.example.com:5432/taskforge",
+    )
+    monkeypatch.setenv("DJANGO_SECRET_KEY", "taskforge-local-dev-only-insecure-secret-key")
+    monkeypatch.setenv("ALLOWED_HOSTS", "api.taskforge.example.com")
+
+    with pytest.raises(ImproperlyConfigured, match="DJANGO_SECRET_KEY"):
+        import config.settings.prod as prod_mod
+
+        importlib.reload(prod_mod)
+
+    monkeypatch.setenv("DJANGO_SECRET_KEY", "a" * 48)
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+    with pytest.raises(ImproperlyConfigured, match="ALLOWED_HOSTS"):
+        import config.settings.prod as prod_mod
+
+        importlib.reload(prod_mod)
+
+
+def test_prod_settings_loads_with_valid_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production settings enforce DEBUG=False, WhiteNoise, HSTS, and CORS cleanly."""
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://tf_user:strong_pass@db.example.com:5432/taskforge?sslmode=require",
+    )
+    monkeypatch.setenv("DJANGO_SECRET_KEY", "x" * 48)
+    monkeypatch.setenv("ALLOWED_HOSTS", "api.taskforge.example.com")
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://dashboard.taskforge.pages.dev")
+
+    import config.settings.prod as prod_mod
+
+    importlib.reload(prod_mod)
+    assert prod_mod.DEBUG is False
+    assert "whitenoise.middleware.WhiteNoiseMiddleware" in prod_mod.MIDDLEWARE
+    assert (
+        prod_mod.STORAGES["staticfiles"]["BACKEND"]
+        == "whitenoise.storage.CompressedManifestStaticFilesStorage"
+    )
+    assert prod_mod.SECURE_HSTS_SECONDS == 31536000
+    assert prod_mod.SESSION_COOKIE_SECURE is True
+    assert prod_mod.CSRF_COOKIE_SECURE is True
+    assert prod_mod.CORS_ALLOWED_ORIGINS == ["https://dashboard.taskforge.pages.dev"]
+
+
 def test_forge_never_imports_api() -> None:
     """Architectural boundary check: forge must never import from api."""
     forge_dir = BACKEND_DIR / "forge"
@@ -62,7 +125,7 @@ def test_forge_never_imports_api() -> None:
                 for alias in node.names:
                     if alias.name == "api" or alias.name.startswith("api."):
                         violations.append(f"{py_file}: import {alias.name}")
-            elif isinstance(node, ast.ImportFrom) and node.module:
+            elif isinstance(node, ast.ImportFrom) and node.module is not None:
                 if node.module == "api" or node.module.startswith("api."):
                     violations.append(f"{py_file}: from {node.module} import ...")
 

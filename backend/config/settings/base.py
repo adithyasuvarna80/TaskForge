@@ -9,7 +9,7 @@ import os
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import structlog
 from django.core.exceptions import ImproperlyConfigured
@@ -33,6 +33,7 @@ def build_postgres_database_config() -> dict[str, Any]:
     Raises ImproperlyConfigured if database configuration is missing or not PostgreSQL.
     """
     database_url = os.environ.get("DATABASE_URL", "").strip()
+    ssl_require = os.environ.get("DB_SSL_REQUIRE", "false").strip().lower() == "true"
     if database_url:
         parsed = urlparse(database_url)
         if parsed.scheme not in {"postgres", "postgresql"}:
@@ -45,7 +46,13 @@ def build_postgres_database_config() -> dict[str, Any]:
             raise ImproperlyConfigured(
                 "DATABASE_URL must include scheme, user, host, and database name."
             )
-        return {
+        query_params = parse_qs(parsed.query)
+        options: dict[str, str] = {}
+        if "sslmode" in query_params and query_params["sslmode"]:
+            options["sslmode"] = query_params["sslmode"][0]
+        elif ssl_require:
+            options["sslmode"] = "require"
+        config: dict[str, Any] = {
             "ENGINE": "django.db.backends.postgresql",
             "NAME": unquote(db_name),
             "USER": unquote(parsed.username),
@@ -55,6 +62,9 @@ def build_postgres_database_config() -> dict[str, Any]:
             "CONN_MAX_AGE": int(os.environ.get("DB_CONN_MAX_AGE", "60")),
             "CONN_HEALTH_CHECKS": True,
         }
+        if options:
+            config["OPTIONS"] = options
+        return config
 
     required_vars = ("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST")
     missing = [var for var in required_vars if not os.environ.get(var, "").strip()]
@@ -65,7 +75,7 @@ def build_postgres_database_config() -> dict[str, Any]:
             "SQLite fallback is prohibited."
         )
 
-    return {
+    pg_config: dict[str, Any] = {
         "ENGINE": "django.db.backends.postgresql",
         "NAME": os.environ["POSTGRES_DB"].strip(),
         "USER": os.environ["POSTGRES_USER"].strip(),
@@ -75,6 +85,9 @@ def build_postgres_database_config() -> dict[str, Any]:
         "CONN_MAX_AGE": int(os.environ.get("DB_CONN_MAX_AGE", "60")),
         "CONN_HEALTH_CHECKS": True,
     }
+    if ssl_require:
+        pg_config["OPTIONS"] = {"sslmode": "require"}
+    return pg_config
 
 
 INSTALLED_APPS = [
@@ -191,8 +204,10 @@ SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
 }
 
+_settings_module = os.environ.get("DJANGO_SETTINGS_MODULE", "config.settings.dev")
+_default_log_json = "false" if _settings_module.endswith(".dev") else "true"
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
-LOG_JSON = os.environ.get("LOG_JSON", "false").lower() == "true"
+LOG_JSON = os.environ.get("LOG_JSON", _default_log_json).lower() == "true"
 
 SHARED_PROCESSORS: list[Any] = [
     structlog.contextvars.merge_contextvars,
