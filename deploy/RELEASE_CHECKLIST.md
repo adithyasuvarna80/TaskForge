@@ -10,10 +10,10 @@
 - [x] GitHub Actions CD step triggers `RENDER_DEPLOY_HOOK_URL` strictly on `main` after both `backend` and `frontend` CI checks pass.
 - [x] Full automated suites verified: backend `pytest`, `ruff`, `mypy`; Python SDK unit + live integration tests; Angular `prettier`, `ng lint`, Vitest, and production build; all 7 chaos scenarios; real Locust + multi-worker benchmarks recorded in `docs/benchmarks.md`.
 
-## Live Deployment Steps (Pending User Cloud Accounts)
-- [ ] Provision **Neon PostgreSQL 16** database and obtain **direct** (non-pooler) `DATABASE_URL` with `?sslmode=require`.
-- [ ] Create **Render Web Service** from `deploy/render.yaml` (`FORGE_MODE=embedded`, `WEB_CONCURRENCY=1`, `/healthz` health check, secret env vars configured).
-- [ ] Create operator account on Render shell (`python manage.py createsuperuser`).
-- [ ] Create **Cloudflare Pages** site connected to GitHub `main` (`dashboard`, `npm run build:pages`, output `dist/dashboard/browser`, `TASKFORGE_API_URL=https://<render-url>`).
-- [ ] Set Render `CORS_ALLOWED_ORIGINS` to the live Cloudflare Pages origin and set `RENDER_DEPLOY_HOOK_URL` in GitHub Secrets.
-- [ ] Run `python deploy/smoke_test.py --api-url <API_URL> --dashboard-url <DASHBOARD_URL> ...` and update live URLs in `README.md`.
+## Live Deployment Steps (Path A — Neon + Render + Cloudflare Pages)
+- [x] Provision **Neon PostgreSQL 16** database with **direct** (non-pooler) `DATABASE_URL` (`?sslmode=require`, scale-to-zero enabled).
+- [x] Deploy **Render Web Service** (`https://taskforge-1syf.onrender.com`) using `deploy/Dockerfile.prod` (`FORGE_MODE=embedded`, `WEB_CONCURRENCY=1`, `/healthz` health check).
+- [x] Deploy **Cloudflare Pages** (`https://taskforge-a2h.pages.dev`) connected to GitHub `main` (`dashboard`, `npm run build:pages`, output `dist/dashboard/browser`, `TASKFORGE_API_URL=https://taskforge-1syf.onrender.com`).
+- [x] Set Render `CORS_ALLOWED_ORIGINS=https://taskforge-a2h.pages.dev` and `ALLOWED_HOSTS=taskforge-1syf.onrender.com`.
+- [x] Verify live smoke checks (`/healthz`, `/readyz`, `/metrics`, SPA nested routes, demo login, read-only `403` guard, embedded worker execution, and `WSS /ws/events` ping/pong).
+- [ ] *(Optional)* Run `docker compose exec -e DATABASE_URL="<NEON_URL>" api python manage.py createsuperuser` + `python deploy/smoke_test.py` with operator credentials for write-action smoke coverage, and set `RENDER_DEPLOY_HOOK_URL` in GitHub Secrets.

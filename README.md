@@ -55,10 +55,10 @@ stateDiagram-v2
 ## Deployment & Live Links
 
 - **GitHub Repository:** https://github.com/adithyasuvarna80/TaskForge
-- **Deployment Architecture:** Path A (Single-service `FORGE_MODE=embedded` Render API + Neon PostgreSQL 16 + Cloudflare Pages static Angular dashboard) or Path B (`deploy/compose.prod.yml` distributed API + workers + scheduler + internal PostgreSQL 16).
-- **Backend API URL:** *(Pending live Render deployment — manifests ready in [deploy/render.yaml](deploy/render.yaml) and [deploy/Dockerfile.prod](deploy/Dockerfile.prod))*
-- **Live Dashboard URL:** *(Pending live Cloudflare Pages deployment — SPA fallback & build hook configured in [dashboard/public/_redirects](dashboard/public/_redirects) and `npm run build:pages`)*
-- **Demo Login Instructions:** Click **Try Read-Only Live Demo** on `/login` (requires `TASKFORGE_ENABLE_DEMO=true`), then click **Run Demo Burst** in the toolbar to enqueue 500 mixed jobs (success, intentional failures, delayed, and slow tasks). Destructive mutations stay disabled (`403 Forbidden`) for `demo_viewer`.
+- **Deployment Architecture:** Path A — Single-service `FORGE_MODE=embedded` Render API (`--workers 1`) + Neon PostgreSQL 16 (direct connection, scale-to-zero) + Cloudflare Pages static Angular dashboard (with optional distributed `deploy/compose.prod.yml` in Path B).
+- **Backend API URL:** https://taskforge-1syf.onrender.com (`/healthz`, `/readyz`, `/metrics`, `/ws/events`)
+- **Live Dashboard URL:** https://taskforge-a2h.pages.dev
+- **Demo Login Instructions:** Open https://taskforge-a2h.pages.dev and click **Try Read-Only Live Demo** on `/login` (requires `TASKFORGE_ENABLE_DEMO=true`), then click **Run Demo Burst** in the toolbar to enqueue 500 mixed jobs (success, intentional failures, delayed, and slow tasks). Destructive mutations stay disabled (`403 Forbidden`) for `demo_viewer`.
 
 ---
 
