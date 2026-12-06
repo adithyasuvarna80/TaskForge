@@ -181,3 +181,14 @@ def test_asgi_lifespan_starts_embedded_runtime_only_in_embedded_mode(
         mock_runtime_cls.assert_called_once()
         mock_instance.start.assert_called_once()
         mock_instance.stop.assert_called_once_with(wait=True)
+
+
+def test_embedded_runtime_defaults_and_env_queues(monkeypatch: pytest.MonkeyPatch) -> None:
+    """EmbeddedRuntime defaults to default,emails,critical and honors FORGE_WORKER_QUEUES."""
+    monkeypatch.delenv("FORGE_WORKER_QUEUES", raising=False)
+    default_runtime = EmbeddedRuntime()
+    assert default_runtime.worker.queues == ("default", "emails", "critical")
+
+    monkeypatch.setenv("FORGE_WORKER_QUEUES", "payments, emails, ")
+    env_runtime = EmbeddedRuntime()
+    assert env_runtime.worker.queues == ("payments", "emails")

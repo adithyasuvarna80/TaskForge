@@ -33,16 +33,24 @@ class EmbeddedRuntime:
     def __init__(
         self,
         *,
-        queues: Sequence[str] = ("default",),
+        queues: Sequence[str] | None = None,
         concurrency: int = 4,
         idle_poll_interval_s: float = 15.0,
         scheduler_poll_interval_s: float = 5.0,
         enable_scheduler: bool = True,
         shutdown_timeout_s: float = 10.0,
     ) -> None:
+        if queues is None:
+            raw_queues = os.environ.get("FORGE_WORKER_QUEUES", "default,emails,critical")
+            resolved_queues: tuple[str, ...] = tuple(
+                q.strip() for q in raw_queues.split(",") if q.strip()
+            ) or ("default", "emails", "critical")
+        else:
+            resolved_queues = tuple(queues)
+
         self._wakeup_event = get_embedded_wakeup_event()
         self.worker = WorkerRunner(
-            queues=queues,
+            queues=resolved_queues,
             concurrency=concurrency,
             worker_id=f"embedded-{os.getpid()}",
             poll_interval_s=idle_poll_interval_s,
