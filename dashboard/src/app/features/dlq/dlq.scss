@@ -1,0 +1,89 @@
+.progress-bar,
+.result-banner,
+.demo-note {
+  margin-bottom: 14px;
+}
+
+.group-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.group-card {
+  text-align: left;
+  cursor: pointer;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--tf-border);
+  background: var(--tf-surface-elevated);
+  color: var(--tf-text-primary);
+  font: inherit;
+}
+
+.group-card:hover {
+  border-color: var(--tf-accent);
+}
+
+.group-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.group-count {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: var(--tf-status-dead-bg);
+  color: var(--tf-status-dead-fg);
+}
+
+.group-sig {
+  font-size: 0.82rem;
+  color: var(--tf-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dlq-link {
+  color: var(--tf-accent);
+  text-decoration: none;
+}
+
+.err-col {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-row td {
+  background: var(--tf-surface-subtle);
+}
+
+.inline-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.inline-attempt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.82rem;
+}
+
+.load-more {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}

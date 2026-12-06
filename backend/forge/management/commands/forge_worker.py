@@ -7,6 +7,7 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
 
+from forge.events import PostgresJobListener, get_embedded_wakeup_event, get_forge_mode
 from forge.worker.heartbeat import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_LEASE_SECONDS,
@@ -82,6 +83,14 @@ class Command(BaseCommand):
         shutdown_timeout: float = options["shutdown_timeout"]
         worker_id: str | None = options["worker_id"]
 
+        mode = get_forge_mode()
+        listener: PostgresJobListener | None = None
+        if mode == "distributed":
+            listener = PostgresJobListener()
+            wakeup_event = listener.wakeup_event
+        else:
+            wakeup_event = get_embedded_wakeup_event()
+
         runner = WorkerRunner(
             queues=queues,
             concurrency=concurrency,
@@ -91,6 +100,7 @@ class Command(BaseCommand):
             heartbeat_interval_s=heartbeat_interval,
             reaper_interval_s=reaper_interval,
             shutdown_timeout_s=shutdown_timeout,
+            wakeup_event=wakeup_event,
         )
 
         def _handle_signal(signum: int, frame: Any) -> None:
@@ -104,9 +114,13 @@ class Command(BaseCommand):
         try:
             self.stdout.write(
                 f"Starting TaskForge worker {runner.worker_id} "
-                f"on queues={list(runner.queues)} concurrency={runner.concurrency}"
+                f"mode={mode} on queues={list(runner.queues)} concurrency={runner.concurrency}"
             )
+            if listener is not None:
+                listener.start()
             runner.run()
         finally:
+            if listener is not None:
+                listener.stop()
             signal.signal(signal.SIGINT, previous_int)
             signal.signal(signal.SIGTERM, previous_term)

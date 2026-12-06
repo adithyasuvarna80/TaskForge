@@ -1,0 +1,65 @@
+<div class="page-header">
+  <div>
+    <h1>Workers</h1>
+    <p class="page-subtitle">
+      Active processes, queue subscriptions, and heartbeat freshness (stale &gt; 30s highlighted)
+    </p>
+  </div>
+
+  <div class="header-actions">
+    <button mat-stroked-button type="button" (click)="loadWorkers()">
+      <mat-icon aria-hidden="true">refresh</mat-icon>
+      Refresh
+    </button>
+  </div>
+</div>
+
+@if (loading() && workers().length === 0) {
+  <app-state-panel mode="loading" message="Loading workers…" />
+} @else if (error() && workers().length === 0) {
+  <app-state-panel mode="error" [message]="error()" (retry)="loadWorkers()" />
+} @else if (workers().length === 0) {
+  <app-state-panel
+    mode="empty"
+    emptyIcon="dns"
+    message="No workers registered yet. Start a TaskForge worker process to process jobs."
+  />
+} @else {
+  <div class="table-scroll">
+    <table class="tf-table">
+      <thead>
+        <tr>
+          <th scope="col">Worker ID</th>
+          <th scope="col">Hostname</th>
+          <th scope="col">PID</th>
+          <th scope="col">Queues</th>
+          <th scope="col">Concurrency</th>
+          <th scope="col">Active Jobs</th>
+          <th scope="col">Last Heartbeat</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (worker of workers(); track worker.worker_id) {
+          <tr [class.stale-row]="isStale(worker)">
+            <td class="mono">{{ worker.worker_id }}</td>
+            <td>{{ worker.hostname }}</td>
+            <td class="mono">{{ worker.pid }}</td>
+            <td class="mono">{{ worker.queues.join(', ') }}</td>
+            <td>{{ worker.concurrency }}</td>
+            <td>{{ worker.active_jobs }}</td>
+            <td>
+              {{ worker.last_heartbeat_at | date: 'mediumTime' }}
+              @if (isStale(worker)) {
+                <span class="muted"> (stale)</span>
+              }
+            </td>
+            <td>
+              <app-status-badge [status]="isStale(worker) ? 'stale' : worker.status" />
+            </td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+}

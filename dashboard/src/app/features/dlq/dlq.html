@@ -1,0 +1,194 @@
+<div class="page-header">
+  <div>
+    <h1>Dead Letters (DLQ)</h1>
+    <p class="page-subtitle">
+      Inspect exhausted failures grouped by signature and safely replay selected jobs
+    </p>
+  </div>
+
+  <div class="header-actions">
+    <button
+      mat-stroked-button
+      type="button"
+      [disabled]="jobs().length === 0"
+      (click)="enableSelectAllMatching()"
+    >
+      Select All Matching
+    </button>
+
+    <span
+      [matTooltip]="
+        auth.isDemo()
+          ? 'Replay is disabled in read-only demo mode'
+          : 'Re-enqueue selected dead jobs'
+      "
+    >
+      <button
+        mat-flat-button
+        color="primary"
+        type="button"
+        [disabled]="auth.isDemo() || replaying() || (!someSelected() && !selectAllMatching())"
+        (click)="confirmReplay()"
+      >
+        <mat-icon aria-hidden="true">replay</mat-icon>
+        @if (selectAllMatching()) {
+          Replay All Matching
+        } @else {
+          Replay Selected ({{ selectedIds().size }})
+        }
+      </button>
+    </span>
+
+    <button mat-stroked-button type="button" (click)="loadDlq()">
+      <mat-icon aria-hidden="true">refresh</mat-icon>
+      Refresh
+    </button>
+  </div>
+</div>
+
+@if (replaying()) {
+  <mat-progress-bar mode="indeterminate" class="progress-bar" />
+}
+
+@if (replayResult(); as res) {
+  <div class="banner-info result-banner" role="status">
+    <span>
+      Successfully replayed <strong>{{ res.replayed_count }}</strong> job(s) back into their queues
+      while preserving historical attempt records.
+    </span>
+    <button mat-button type="button" (click)="replayResult.set(null)">Dismiss</button>
+  </div>
+}
+
+@if (auth.isDemo()) {
+  <div class="banner-warning demo-note" role="note">
+    <span>
+      <strong>Demo Walkthrough:</strong> Use filters and error signature cards to inspect failing
+      jobs produced by <em>Run Demo Burst</em>. Sign in as an operator to execute bulk DLQ replays.
+    </span>
+  </div>
+}
+
+<form class="filter-bar" (ngSubmit)="loadDlq()">
+  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+    <mat-label>Queue</mat-label>
+    <input matInput name="queue" [(ngModel)]="queueFilter" placeholder="emails" />
+  </mat-form-field>
+
+  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+    <mat-label>Task</mat-label>
+    <input matInput name="task" [(ngModel)]="taskFilter" placeholder="demo_tasks.flaky" />
+  </mat-form-field>
+
+  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+    <mat-label>Error contains</mat-label>
+    <input matInput name="error" [(ngModel)]="errorFilter" placeholder="ValueError" />
+  </mat-form-field>
+
+  <button mat-flat-button color="primary" type="submit">Filter</button>
+  <button mat-button type="button" (click)="resetFilters()">Reset</button>
+</form>
+
+@if (groups().length > 0) {
+  <section class="group-strip" aria-label="Grouped failure signatures">
+    @for (g of groups(); track g.task + ':' + g.error_signature) {
+      <button type="button" class="group-card" (click)="applyGroupFilter(g)">
+        <div class="group-top">
+          <strong class="mono">{{ g.task }}</strong>
+          <span class="group-count">{{ g.count }}</span>
+        </div>
+        <div class="group-sig">{{ g.error_signature }}</div>
+      </button>
+    }
+  </section>
+}
+
+@if (loading() && jobs().length === 0) {
+  <app-state-panel mode="loading" message="Loading dead-letter queue…" />
+} @else if (error() && jobs().length === 0) {
+  <app-state-panel mode="error" [message]="error()" (retry)="loadDlq()" />
+} @else if (jobs().length === 0) {
+  <app-state-panel
+    mode="empty"
+    emptyIcon="check_circle_outline"
+    message="Dead-letter queue is empty for the selected filters."
+  />
+} @else {
+  <div class="table-scroll">
+    <table class="tf-table">
+      <thead>
+        <tr>
+          <th scope="col">
+            <mat-checkbox
+              aria-label="Select all jobs on page"
+              [checked]="allPageSelected()"
+              (change)="toggleSelectPage($event.checked)"
+            />
+          </th>
+          <th scope="col">Job ID</th>
+          <th scope="col">Task</th>
+          <th scope="col">Queue</th>
+          <th scope="col">Last Error</th>
+          <th scope="col">Failed At</th>
+          <th scope="col">Attempts</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (job of jobs(); track job.id) {
+          <tr>
+            <td>
+              <mat-checkbox
+                [attr.aria-label]="'Select dead job ' + job.id"
+                [checked]="selectedIds().has(job.id)"
+                (change)="toggleRowSelection(job.id, $event.checked)"
+              />
+            </td>
+            <td class="mono">
+              <a [routerLink]="['/jobs', job.id]" class="dlq-link">{{ job.id.slice(-12) }}</a>
+            </td>
+            <td class="mono">{{ job.task }}</td>
+            <td>{{ job.queue }}</td>
+            <td class="error-text err-col">{{ job.last_error || 'Unknown failure' }}</td>
+            <td>{{ job.finished_at || job.created_at | date: 'short' }}</td>
+            <td>
+              <button mat-button type="button" (click)="toggleExpandAttempts(job.id)">
+                {{ job.attempt_history.length }} attempts
+                <mat-icon aria-hidden="true">
+                  {{ expandedJobId() === job.id ? 'expand_less' : 'expand_more' }}
+                </mat-icon>
+              </button>
+            </td>
+          </tr>
+
+          @if (expandedJobId() === job.id) {
+            <tr class="history-row">
+              <td colspan="7">
+                <div class="inline-history">
+                  @for (attempt of job.attempt_history; track attempt.id) {
+                    <div class="inline-attempt">
+                      <app-status-badge [status]="attempt.outcome" />
+                      <span>#{{ attempt.attempt_number }} (gen {{ attempt.generation }})</span>
+                      <span class="mono muted">{{ attempt.worker_id || '—' }}</span>
+                      <span>{{ attempt.started_at | date: 'mediumTime' }}</span>
+                      @if (attempt.error) {
+                        <span class="error-text">{{ attempt.error }}</span>
+                      }
+                    </div>
+                  }
+                </div>
+              </td>
+            </tr>
+          }
+        }
+      </tbody>
+    </table>
+  </div>
+
+  @if (hasMore() && nextCursor()) {
+    <div class="load-more">
+      <button mat-stroked-button type="button" (click)="loadDlq(nextCursor())">
+        Load Next Page
+      </button>
+    </div>
+  }
+}

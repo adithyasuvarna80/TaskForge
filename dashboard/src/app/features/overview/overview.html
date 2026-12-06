@@ -1,0 +1,165 @@
+<div class="page-header">
+  <div>
+    <h1>Live Overview</h1>
+    <p class="page-subtitle">Real-time queue telemetry, worker health, and job throughput</p>
+  </div>
+
+  <div class="header-actions">
+    <mat-button-toggle-group
+      [value]="window()"
+      aria-label="Statistics time window"
+      (change)="setWindow($event.value)"
+    >
+      <mat-button-toggle value="5m">5m</mat-button-toggle>
+      <mat-button-toggle value="15m">15m</mat-button-toggle>
+      <mat-button-toggle value="1h">1h</mat-button-toggle>
+      <mat-button-toggle value="6h">6h</mat-button-toggle>
+      <mat-button-toggle value="24h">24h</mat-button-toggle>
+    </mat-button-toggle-group>
+
+    <button mat-stroked-button type="button" (click)="loadOverview()">
+      <mat-icon aria-hidden="true">refresh</mat-icon>
+      Refresh
+    </button>
+  </div>
+</div>
+
+@if (loading() && !stats()) {
+  <app-state-panel mode="loading" message="Fetching overview metrics…" />
+} @else if (error() && !stats()) {
+  <app-state-panel mode="error" [message]="error()" (retry)="loadOverview()" />
+} @else if (stats(); as s) {
+  <section class="kpi-grid" aria-label="Key telemetry indicators">
+    <div class="kpi-card">
+      <div class="kpi-label">Queued Jobs</div>
+      <div class="kpi-value">{{ s.queued | number }}</div>
+      <div class="kpi-meta">Queue depth: {{ s.queue_depth | number }}</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Running Jobs</div>
+      <div class="kpi-value">{{ s.running | number }}</div>
+      <div class="kpi-meta">Workers alive: {{ s.workers_alive | number }}</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Succeeded ({{ s.window }})</div>
+      <div class="kpi-value">{{ s.succeeded | number }}</div>
+      <div class="kpi-meta">Completed in window</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Dead Jobs ({{ s.window }})</div>
+      <div class="kpi-value">{{ s.failed | number }}</div>
+      <div class="kpi-meta">Cancelled: {{ s.cancelled | number }}</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Success Rate</div>
+      <div class="kpi-value">{{ s.success_rate * 100 | number: '1.1-1' }}%</div>
+      <div class="kpi-meta">Window {{ s.window }}</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Throughput</div>
+      <div class="kpi-value">{{ s.throughput_per_min | number: '1.1-1' }}/m</div>
+      <div class="kpi-meta">Jobs finished per min</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">p50 Wait Time</div>
+      <div class="kpi-value">{{ s.p50_wait_ms | number: '1.0-1' }} ms</div>
+      <div class="kpi-meta">Median schedule wait</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">p99 Wait Time</div>
+      <div class="kpi-value">{{ s.p99_wait_ms | number: '1.0-1' }} ms</div>
+      <div class="kpi-meta">Tail queue wait latency</div>
+    </div>
+  </section>
+
+  <section class="chart-grid" aria-label="Live charts">
+    <div class="panel-card">
+      <h2 class="panel-title">Live Event Throughput (250ms batched)</h2>
+      <app-chart [option]="throughputChartOption()" [height]="250" />
+    </div>
+
+    <div class="panel-card">
+      <h2 class="panel-title">Queue Depth by Queue</h2>
+      <app-chart [option]="queueDepthChartOption()" [height]="250" />
+    </div>
+
+    <div class="panel-card">
+      <h2 class="panel-title">Job State Distribution</h2>
+      <app-chart [option]="stateDistributionOption()" [height]="250" />
+    </div>
+  </section>
+
+  <section class="lower-grid">
+    <div class="panel-card">
+      <div class="panel-header">
+        <h2 class="panel-title">Worker Status Overview</h2>
+        <a mat-button routerLink="/workers">All Workers</a>
+      </div>
+
+      @if (workers().length === 0) {
+        <p class="muted empty-copy">No workers registered yet. Start a worker to execute jobs.</p>
+      } @else {
+        <div class="table-scroll">
+          <table class="tf-table">
+            <thead>
+              <tr>
+                <th scope="col">Worker ID</th>
+                <th scope="col">Status</th>
+                <th scope="col">Active</th>
+                <th scope="col">Last Heartbeat</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (worker of workers(); track worker.worker_id) {
+                <tr [class.stale-row]="isStaleWorker(worker)">
+                  <td class="mono">{{ worker.worker_id }}</td>
+                  <td>
+                    <app-status-badge [status]="isStaleWorker(worker) ? 'stale' : worker.status" />
+                  </td>
+                  <td>{{ worker.active_jobs }} / {{ worker.concurrency }}</td>
+                  <td>{{ worker.last_heartbeat_at | date: 'shortTime' }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+    </div>
+
+    <div class="panel-card">
+      <div class="panel-header">
+        <h2 class="panel-title">Recent Live Activity</h2>
+        <a mat-button routerLink="/jobs">Inspect Jobs</a>
+      </div>
+
+      @if (recentEvents().length === 0) {
+        <p class="muted empty-copy">
+          Listening on <code>/ws/events</code>. Trigger Run Demo Burst or enqueue a job to watch
+          batched updates appear here.
+        </p>
+      } @else {
+        <ul class="activity-list">
+          @for (ev of recentEvents(); track $index) {
+            <li>
+              <app-status-badge [status]="ev.state || ev.status || 'queued'" [label]="ev.type" />
+              <span class="activity-task mono">{{ ev.task || ev.worker_id || 'system' }}</span>
+              @if (ev.job_id) {
+                <a [routerLink]="['/jobs', ev.job_id]" class="mono activity-id">
+                  {{ ev.job_id.slice(-8) }}
+                </a>
+              }
+              <span class="muted activity-ts">{{ ev.timestamp | date: 'mediumTime' }}</span>
+            </li>
+          }
+        </ul>
+      }
+    </div>
+  </section>
+}

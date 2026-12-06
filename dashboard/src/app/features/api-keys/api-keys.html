@@ -1,0 +1,117 @@
+<div class="page-header">
+  <div>
+    <h1>API Keys</h1>
+    <p class="page-subtitle">
+      Issue and revoke hashed application keys; raw credentials are displayed strictly once
+    </p>
+  </div>
+
+  @if (!auth.isDemo()) {
+    <div class="header-actions">
+      <button mat-stroked-button type="button" (click)="loadKeys()">
+        <mat-icon aria-hidden="true">refresh</mat-icon>
+        Refresh
+      </button>
+    </div>
+  }
+</div>
+
+@if (auth.isDemo()) {
+  <div class="banner-warning" role="note">
+    <span>
+      <strong>Read-Only Demo Account:</strong> API key listing, issuance, and revocation require a
+      non-demo authenticated operator account.
+    </span>
+  </div>
+} @else {
+  @if (createdSecret(); as secret) {
+    <section class="panel-card secret-once" role="status">
+      <div class="secret-head">
+        <strong>Copy your new API key now — it will never be shown again</strong>
+        <button mat-button type="button" (click)="createdSecret.set(null)">Dismiss</button>
+      </div>
+      <div class="secret-row">
+        <code class="mono secret-value">{{ secret.key }}</code>
+        <button mat-flat-button color="primary" type="button" (click)="copyRawKey(secret.key)">
+          <mat-icon aria-hidden="true">content_copy</mat-icon>
+          Copy Key
+        </button>
+      </div>
+    </section>
+  }
+
+  <form class="filter-bar" (ngSubmit)="createKey()">
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>New API key name</mat-label>
+      <input
+        matInput
+        name="newKeyName"
+        [(ngModel)]="newKeyName"
+        placeholder="e.g. node-billing-producer"
+      />
+    </mat-form-field>
+
+    <button
+      mat-flat-button
+      color="primary"
+      type="submit"
+      [disabled]="creating() || !newKeyName.trim()"
+    >
+      <mat-icon aria-hidden="true">add</mat-icon>
+      {{ creating() ? 'Generating…' : 'Create API Key' }}
+    </button>
+  </form>
+
+  @if (loading() && keys().length === 0) {
+    <app-state-panel mode="loading" message="Loading API keys…" />
+  } @else if (error() && keys().length === 0) {
+    <app-state-panel mode="error" [message]="error()" (retry)="loadKeys()" />
+  } @else if (keys().length === 0) {
+    <app-state-panel mode="empty" emptyIcon="vpn_key" message="No API keys created yet." />
+  } @else {
+    <div class="table-scroll">
+      <table class="tf-table">
+        <thead>
+          <tr>
+            <th scope="col">Name</th>
+            <th scope="col">Prefix</th>
+            <th scope="col">Created</th>
+            <th scope="col">Last Used</th>
+            <th scope="col">Status</th>
+            <th scope="col">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (k of keys(); track k.id) {
+            <tr>
+              <td>
+                <strong>{{ k.name }}</strong>
+              </td>
+              <td class="mono">{{ k.prefix }}…</td>
+              <td>{{ k.created_at | date: 'mediumDate' }}</td>
+              <td>{{ k.last_used_at ? (k.last_used_at | date: 'short') : 'Never' }}</td>
+              <td>
+                <app-status-badge
+                  [status]="k.revoked_at ? 'revoked' : 'active'"
+                  [label]="k.revoked_at ? 'Revoked' : 'Active'"
+                />
+              </td>
+              <td>
+                <button
+                  mat-stroked-button
+                  color="warn"
+                  type="button"
+                  [disabled]="!!k.revoked_at"
+                  [matTooltip]="k.revoked_at ? 'Key is already revoked' : 'Revoke this key'"
+                  (click)="confirmRevoke(k)"
+                >
+                  {{ k.revoked_at ? 'Revoked' : 'Revoke' }}
+                </button>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  }
+}

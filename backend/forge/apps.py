@@ -10,3 +10,9 @@ class ForgeConfig(AppConfig):
 
     default_auto_field = "django.db.models.BigAutoField"
     name = "forge"
+
+    def ready(self) -> None:
+        """Register built-in TaskForge tasks when Django initializes."""
+        from forge.http_task import register_builtin_tasks
+
+        register_builtin_tasks()

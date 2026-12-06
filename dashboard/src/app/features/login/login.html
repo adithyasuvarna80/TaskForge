@@ -1,0 +1,97 @@
+<div class="login-page">
+  <div class="theme-corner">
+    <button
+      mat-icon-button
+      type="button"
+      [attr.aria-label]="theme.mode() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+      (click)="theme.toggle()"
+    >
+      <mat-icon>{{ theme.mode() === 'dark' ? 'light_mode' : 'dark_mode' }}</mat-icon>
+    </button>
+  </div>
+
+  <mat-card class="login-card" appearance="outlined">
+    <div class="brand-header">
+      <mat-icon class="brand-icon" aria-hidden="true">memory</mat-icon>
+      <div>
+        <h1>TaskForge</h1>
+        <p class="muted">PostgreSQL Job Queue &amp; Control Plane</p>
+      </div>
+    </div>
+
+    <form [formGroup]="form" (ngSubmit)="submit()" class="login-form">
+      <mat-form-field appearance="outline">
+        <mat-label>Username</mat-label>
+        <input matInput formControlName="username" autocomplete="username" />
+        @if (form.controls.username.invalid && form.controls.username.touched) {
+          <mat-error>Username is required</mat-error>
+        }
+      </mat-form-field>
+
+      <mat-form-field appearance="outline">
+        <mat-label>Password</mat-label>
+        <input
+          matInput
+          [type]="hidePassword() ? 'password' : 'text'"
+          formControlName="password"
+          autocomplete="current-password"
+        />
+        <button
+          mat-icon-button
+          matSuffix
+          type="button"
+          [attr.aria-label]="hidePassword() ? 'Show password' : 'Hide password'"
+          (click)="hidePassword.set(!hidePassword())"
+        >
+          <mat-icon>{{ hidePassword() ? 'visibility' : 'visibility_off' }}</mat-icon>
+        </button>
+        @if (form.controls.password.invalid && form.controls.password.touched) {
+          <mat-error>Password is required</mat-error>
+        }
+      </mat-form-field>
+
+      @if (error()) {
+        <div class="login-error" role="alert">
+          <mat-icon aria-hidden="true">error_outline</mat-icon>
+          <span>{{ error() }}</span>
+        </div>
+      }
+
+      <button
+        mat-flat-button
+        color="primary"
+        type="submit"
+        class="full-btn"
+        [disabled]="submitting() || demoLoading()"
+      >
+        @if (submitting()) {
+          <mat-spinner diameter="18" />
+        } @else {
+          Sign In
+        }
+      </button>
+    </form>
+
+    <mat-divider class="divider" />
+
+    <div class="demo-section">
+      <p class="demo-copy muted">
+        Explore live metrics, queue inspection, and the 500-job burst demo without creating an
+        account. Destructive mutations stay disabled in read-only demo mode.
+      </p>
+      <button
+        mat-stroked-button
+        type="button"
+        class="full-btn"
+        [disabled]="submitting() || demoLoading()"
+        (click)="signInDemo()"
+      >
+        @if (demoLoading()) {
+          <mat-spinner diameter="18" />
+        } @else {
+          Try Read-Only Live Demo
+        }
+      </button>
+    </div>
+  </mat-card>
+</div>

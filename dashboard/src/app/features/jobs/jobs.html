@@ -1,0 +1,117 @@
+<div class="page-header">
+  <div>
+    <h1>Jobs</h1>
+    <p class="page-subtitle">Filter, search, and monitor live job execution across queues</p>
+  </div>
+
+  <div class="header-actions">
+    <button mat-stroked-button type="button" (click)="loadJobs(currentCursor(), false)">
+      <mat-icon aria-hidden="true">refresh</mat-icon>
+      Refresh
+    </button>
+  </div>
+</div>
+
+<form class="filter-bar" (ngSubmit)="applyFilters()">
+  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+    <mat-label>Search ID, task, or error</mat-label>
+    <input
+      matInput
+      name="search"
+      [(ngModel)]="searchFilter"
+      placeholder="e.g. send_email or timeout"
+    />
+  </mat-form-field>
+
+  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+    <mat-label>Queue</mat-label>
+    <input matInput name="queue" [(ngModel)]="queueFilter" placeholder="default" />
+  </mat-form-field>
+
+  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+    <mat-label>State</mat-label>
+    <mat-select name="state" [(ngModel)]="stateFilter">
+      <mat-option value="">All states</mat-option>
+      @for (s of states; track s) {
+        <mat-option [value]="s">{{ s }}</mat-option>
+      }
+    </mat-select>
+  </mat-form-field>
+
+  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+    <mat-label>Exact Task</mat-label>
+    <input matInput name="task" [(ngModel)]="taskFilter" placeholder="demo_tasks.send_email" />
+  </mat-form-field>
+
+  <button mat-flat-button color="primary" type="submit">Apply</button>
+  <button mat-button type="button" (click)="resetFilters()">Reset</button>
+</form>
+
+@if (loading() && jobs().length === 0) {
+  <app-state-panel mode="loading" message="Loading jobs…" />
+} @else if (error() && jobs().length === 0) {
+  <app-state-panel mode="error" [message]="error()" (retry)="loadJobs(currentCursor(), false)" />
+} @else if (jobs().length === 0) {
+  <app-state-panel mode="empty" emptyIcon="list_alt" message="No jobs match the current filters." />
+} @else {
+  <div class="table-scroll">
+    <table class="tf-table">
+      <thead>
+        <tr>
+          <th scope="col">Job ID</th>
+          <th scope="col">Task</th>
+          <th scope="col">Queue</th>
+          <th scope="col">State</th>
+          <th scope="col">Priority</th>
+          <th scope="col">Attempts</th>
+          <th scope="col">Created</th>
+          <th scope="col">Worker ID</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (job of jobs(); track job.id) {
+          <tr
+            class="clickable-row"
+            tabindex="0"
+            (click)="openJob(job.id)"
+            (keydown.enter)="openJob(job.id)"
+          >
+            <td class="mono">
+              <a
+                [routerLink]="['/jobs', job.id]"
+                class="job-link"
+                (click)="$event.stopPropagation()"
+              >
+                {{ job.id.slice(-12) }}
+              </a>
+            </td>
+            <td class="mono">{{ job.task }}</td>
+            <td>{{ job.queue }}</td>
+            <td>
+              <app-status-badge [status]="job.state" />
+            </td>
+            <td>{{ job.priority }}</td>
+            <td>{{ job.attempts }} / {{ job.max_attempts }}</td>
+            <td>{{ job.created_at | date: 'short' }}</td>
+            <td class="mono muted">{{ job.worker_id || '—' }}</td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+
+  <div class="pagination-bar">
+    <button
+      mat-stroked-button
+      type="button"
+      [disabled]="cursorHistory().length === 0"
+      (click)="prevPage()"
+    >
+      Previous
+    </button>
+    <span class="muted">Page {{ cursorHistory().length + 1 }}</span>
+    <button mat-stroked-button type="button" [disabled]="!hasMore()" (click)="nextPage()">
+      Next
+    </button>
+  </div>
+}

@@ -1,0 +1,26 @@
+.secret-once {
+  margin-bottom: 16px;
+  border-color: var(--tf-accent);
+}
+
+.secret-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.secret-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.secret-value {
+  flex: 1 1 260px;
+  padding: 8px 12px;
+  font-size: 0.9rem;
+  word-break: break-all;
+}

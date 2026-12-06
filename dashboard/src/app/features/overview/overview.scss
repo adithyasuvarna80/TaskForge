@@ -1,0 +1,59 @@
+.lower-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.panel-header .panel-title {
+  margin: 0;
+}
+
+.empty-copy {
+  margin: 10px 0;
+  font-size: 0.88rem;
+}
+
+.activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.activity-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--tf-surface-subtle);
+  font-size: 0.82rem;
+}
+
+.activity-task {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-id {
+  color: var(--tf-accent);
+  text-decoration: none;
+}
+
+.activity-ts {
+  white-space: nowrap;
+  font-size: 0.76rem;
+}

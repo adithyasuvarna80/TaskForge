@@ -11,12 +11,20 @@ import json
 import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 import structlog
 from django.db import connection, transaction
+
+from forge.events import notify_job_available, publish_event
+from forge.metrics import (
+    record_job_claimed_wait,
+    record_job_finished,
+    record_lease_expirations,
+    update_gauges,
+)
 
 logger = structlog.get_logger("forge.sql")
 
@@ -60,18 +68,20 @@ RETURNING
     j.lease_expires_at,
     j.cancel_requested,
     j.created_at,
-    j.started_at;
+    j.started_at,
+    j.replay_count;
 """
 
 _INSERT_ATTEMPT_SQL = """
 INSERT INTO forge_attempt (
     job_id,
+    generation,
     attempt_number,
     worker_id,
     started_at,
     outcome
 )
-VALUES (%s, %s, %s, clock_timestamp(), 'running');
+VALUES (%s, %s, %s, %s, clock_timestamp(), 'running');
 """
 
 _ACK_SUCCEEDED_JOB_SQL = """
@@ -84,7 +94,8 @@ SET state = 'succeeded',
     last_error = NULL
 WHERE id = %s
   AND state = 'running'
-  AND attempts = %s;
+  AND attempts = %s
+RETURNING queue, task;
 """
 
 _ACK_SUCCEEDED_ATTEMPT_SQL = """
@@ -97,7 +108,8 @@ SET outcome = 'succeeded',
     )
 WHERE job_id = %s
   AND attempt_number = %s
-  AND outcome = 'running';
+  AND outcome = 'running'
+RETURNING duration_ms;
 """
 
 _ACK_FAILED_JOB_SQL = """
@@ -120,7 +132,7 @@ SET state = CASE
 WHERE id = %s
   AND state = 'running'
   AND attempts = %s
-RETURNING state;
+RETURNING state, queue, task, run_at;
 """
 
 _ACK_FAILED_ATTEMPT_SQL = """
@@ -136,7 +148,8 @@ SET outcome = 'failed',
     retry_delay_s = %s
 WHERE job_id = %s
   AND attempt_number = %s
-  AND outcome = 'running';
+  AND outcome = 'running'
+RETURNING duration_ms;
 """
 
 _ACK_CANCELLED_JOB_SQL = """
@@ -147,7 +160,8 @@ SET state = 'cancelled',
     lease_expires_at = NULL
 WHERE id = %s
   AND state = 'running'
-  AND attempts = %s;
+  AND attempts = %s
+RETURNING queue, task;
 """
 
 _ACK_CANCELLED_ATTEMPT_SQL = """
@@ -160,13 +174,166 @@ SET outcome = 'cancelled',
     )
 WHERE job_id = %s
   AND attempt_number = %s
-  AND outcome = 'running';
+  AND outcome = 'running'
+RETURNING duration_ms;
 """
 
 _IS_CANCEL_REQUESTED_SQL = """
 SELECT cancel_requested
 FROM forge_job
 WHERE id = %s;
+"""
+
+_ACK_TIMED_OUT_JOB_SQL = """
+UPDATE forge_job
+SET state = CASE
+        WHEN attempts >= max_attempts THEN 'dead'
+        ELSE 'queued'
+    END,
+    run_at = CASE
+        WHEN attempts >= max_attempts THEN run_at
+        ELSE clock_timestamp() + (%s * INTERVAL '1 second')
+    END,
+    finished_at = CASE
+        WHEN attempts >= max_attempts THEN clock_timestamp()
+        ELSE finished_at
+    END,
+    worker_id = NULL,
+    lease_expires_at = NULL,
+    last_error = %s
+WHERE id = %s
+  AND state = 'running'
+  AND attempts = %s
+RETURNING state, run_at, queue, task;
+"""
+
+_ACK_TIMED_OUT_ATTEMPT_SQL = """
+UPDATE forge_attempt
+SET outcome = 'timed_out',
+    finished_at = clock_timestamp(),
+    duration_ms = GREATEST(
+        0,
+        FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - started_at)) * 1000)::integer
+    ),
+    error = %s,
+    retry_delay_s = %s
+WHERE job_id = %s
+  AND attempt_number = %s
+  AND outcome = 'running'
+RETURNING duration_ms;
+"""
+
+_LOCK_JOB_STATE_SQL = """
+SELECT state, queue, task
+FROM forge_job
+WHERE id = %s
+FOR UPDATE;
+"""
+
+_CANCEL_QUEUED_JOB_SQL = """
+UPDATE forge_job
+SET state = 'cancelled',
+    cancel_requested = TRUE,
+    finished_at = clock_timestamp(),
+    worker_id = NULL,
+    lease_expires_at = NULL
+WHERE id = %s
+  AND state = 'queued';
+"""
+
+_REQUEST_RUNNING_CANCEL_SQL = """
+UPDATE forge_job
+SET cancel_requested = TRUE
+WHERE id = %s
+  AND state = 'running';
+"""
+
+_REPLAY_JOB_SQL = """
+UPDATE forge_job
+SET state = 'queued',
+    attempts = 0,
+    replay_count = replay_count + 1,
+    run_at = clock_timestamp(),
+    last_error = NULL,
+    result = NULL,
+    worker_id = NULL,
+    lease_expires_at = NULL,
+    started_at = NULL,
+    finished_at = NULL,
+    cancel_requested = FALSE
+WHERE id = %s
+  AND state = 'dead'
+RETURNING queue, run_at;
+"""
+
+_REPLAY_DEAD_JOBS_FILTERED_SQL = """
+WITH target AS (
+    SELECT j.id
+    FROM forge_job j
+    WHERE j.state = 'dead'
+      AND (%s::uuid[] IS NULL OR j.id = ANY(%s::uuid[]))
+      AND (%s::text IS NULL OR j.queue = %s)
+      AND (%s::text IS NULL OR j.task = %s)
+      AND (%s::text IS NULL OR j.last_error ILIKE %s ESCAPE '\\')
+    ORDER BY j.id ASC
+    FOR UPDATE OF j SKIP LOCKED
+    LIMIT %s
+)
+UPDATE forge_job j
+SET state = 'queued',
+    attempts = 0,
+    replay_count = j.replay_count + 1,
+    run_at = clock_timestamp(),
+    last_error = NULL,
+    result = NULL,
+    worker_id = NULL,
+    lease_expires_at = NULL,
+    started_at = NULL,
+    finished_at = NULL,
+    cancel_requested = FALSE
+FROM target t
+WHERE j.id = t.id
+RETURNING j.id, j.queue, j.run_at;
+"""
+
+_CLAIM_DUE_SCHEDULES_SQL = """
+SELECT
+    id,
+    name,
+    cron_expression,
+    task,
+    queue,
+    payload,
+    last_run_at,
+    next_run_at
+FROM forge_schedule
+WHERE enabled = TRUE
+  AND next_run_at <= %s
+ORDER BY next_run_at ASC, id ASC
+FOR UPDATE OF forge_schedule SKIP LOCKED
+LIMIT %s;
+"""
+
+_ADVANCE_SCHEDULE_SQL = """
+UPDATE forge_schedule
+SET last_run_at = %s,
+    next_run_at = %s,
+    updated_at = %s
+WHERE id = %s
+  AND next_run_at = %s;
+"""
+
+_NEXT_QUEUED_RUN_AT_SQL = """
+SELECT MIN(run_at)
+FROM forge_job
+WHERE state = 'queued'
+  AND run_at > clock_timestamp();
+"""
+
+_NEXT_SCHEDULE_RUN_AT_SQL = """
+SELECT MIN(next_run_at)
+FROM forge_schedule
+WHERE enabled = TRUE;
 """
 
 _REGISTER_WORKER_SQL = """
@@ -315,7 +482,7 @@ FROM UNNEST(%s::uuid[], %s::integer[]) AS v(job_id, expected_attempt)
 WHERE j.id = v.job_id
   AND j.state = 'running'
   AND j.attempts = v.expected_attempt
-RETURNING j.id, j.attempts, j.state;
+RETURNING j.id, j.attempts, j.state, j.queue, j.task;
 """
 
 _MARK_REAPED_ATTEMPTS_LOST_SQL = """
@@ -353,6 +520,7 @@ class ClaimedJob:
     cancel_requested: bool
     created_at: datetime
     started_at: datetime
+    replay_count: int = 0
 
 
 def _validate_claim_inputs(
@@ -403,6 +571,7 @@ def _row_to_claimed_job(row: tuple[Any, ...]) -> ClaimedJob:
         cancel_requested=row[12],
         created_at=row[13],
         started_at=row[14],
+        replay_count=int(row[15]),
     )
 
 
@@ -442,9 +611,27 @@ def claim_jobs(
         claimed = [_row_to_claimed_job(row) for row in rows]
         claimed.sort(key=lambda item: (-item.priority, item.run_at, item.id))
 
-        attempt_params = [(item.id, item.attempts, normalized_worker_id) for item in claimed]
+        attempt_params = [
+            (item.id, item.replay_count, item.attempts, normalized_worker_id) for item in claimed
+        ]
         with connection.cursor() as cursor:
             cursor.executemany(_INSERT_ATTEMPT_SQL, attempt_params)
+
+        for item in claimed:
+            claimed_at = item.lease_expires_at - timedelta(seconds=lease_s)
+            wait_s = max(0.0, (claimed_at - item.run_at).total_seconds())
+            record_job_claimed_wait(item.queue, item.task, wait_s)
+            publish_event(
+                "job_updated",
+                {
+                    "job_id": str(item.id),
+                    "queue": item.queue,
+                    "task": item.task,
+                    "state": item.state,
+                    "attempt": item.attempts,
+                    "worker_id": item.worker_id,
+                },
+            )
 
     return claimed
 
@@ -497,7 +684,8 @@ def ack_job_succeeded(
                 _ACK_SUCCEEDED_JOB_SQL,
                 (serialized_result, job_id, attempt_num),
             )
-            if cursor.rowcount == 0:
+            job_row = cursor.fetchone()
+            if job_row is None:
                 logger.warning(
                     "fenced_stale_ack",
                     action="succeeded",
@@ -506,10 +694,25 @@ def ack_job_succeeded(
                 )
                 return False
 
+            queue_name, task_name = str(job_row[0]), str(job_row[1])
             cursor.execute(
                 _ACK_SUCCEEDED_ATTEMPT_SQL,
                 (job_id, attempt_num),
             )
+            att_row = cursor.fetchone()
+            duration_s = (int(att_row[0]) / 1000.0) if att_row and att_row[0] is not None else 0.0
+
+        record_job_finished(queue_name, task_name, "succeeded", duration_s)
+        publish_event(
+            "job_completed",
+            {
+                "job_id": str(job_id),
+                "queue": queue_name,
+                "task": task_name,
+                "state": "succeeded",
+                "attempt": attempt_num,
+            },
+        )
 
     return True
 
@@ -567,6 +770,9 @@ def ack_job_failed(
                 return "fenced"
 
             new_state = str(row[0])
+            queue_name = str(row[1])
+            task_name = str(row[2])
+            next_run_at: datetime = row[3]
             recorded_delay = None if new_state == "dead" else delay_s
             cursor.execute(
                 _ACK_FAILED_ATTEMPT_SQL,
@@ -578,6 +784,24 @@ def ack_job_failed(
                     attempt_num,
                 ),
             )
+            att_row = cursor.fetchone()
+            duration_s = (int(att_row[0]) / 1000.0) if att_row and att_row[0] is not None else 0.0
+
+        outcome_label = "dead" if new_state == "dead" else "failed"
+        record_job_finished(queue_name, task_name, outcome_label, duration_s)
+        if new_state == "queued":
+            notify_job_available(job_id, queue_name, next_run_at)
+        publish_event(
+            "job_failed",
+            {
+                "job_id": str(job_id),
+                "queue": queue_name,
+                "task": task_name,
+                "state": new_state,
+                "attempt": attempt_num,
+                "error": error,
+            },
+        )
 
     return new_state
 
@@ -589,7 +813,8 @@ def ack_job_cancelled(job_id: UUID, expected_attempt: int) -> bool:
     with transaction.atomic():
         with connection.cursor() as cursor:
             cursor.execute(_ACK_CANCELLED_JOB_SQL, (job_id, attempt_num))
-            if cursor.rowcount == 0:
+            job_row = cursor.fetchone()
+            if job_row is None:
                 logger.warning(
                     "fenced_stale_ack",
                     action="cancelled",
@@ -598,7 +823,22 @@ def ack_job_cancelled(job_id: UUID, expected_attempt: int) -> bool:
                 )
                 return False
 
+            queue_name, task_name = str(job_row[0]), str(job_row[1])
             cursor.execute(_ACK_CANCELLED_ATTEMPT_SQL, (job_id, attempt_num))
+            att_row = cursor.fetchone()
+            duration_s = (int(att_row[0]) / 1000.0) if att_row and att_row[0] is not None else 0.0
+
+        record_job_finished(queue_name, task_name, "cancelled", duration_s)
+        publish_event(
+            "job_updated",
+            {
+                "job_id": str(job_id),
+                "queue": queue_name,
+                "task": task_name,
+                "state": "cancelled",
+                "attempt": attempt_num,
+            },
+        )
 
     return True
 
@@ -667,6 +907,14 @@ def register_worker(
                     concurrency,
                 ),
             )
+        publish_event(
+            "worker_heartbeat",
+            {
+                "worker_id": normalized_worker_id,
+                "status": "active",
+                "active_jobs": 0,
+            },
+        )
 
 
 def update_worker_heartbeat(
@@ -688,7 +936,18 @@ def update_worker_heartbeat(
                 _UPDATE_WORKER_HEARTBEAT_SQL,
                 (active_jobs, status, normalized_worker_id),
             )
-            return bool(cursor.rowcount > 0)
+            updated = bool(cursor.rowcount > 0)
+        if updated:
+            publish_event(
+                "worker_heartbeat",
+                {
+                    "worker_id": normalized_worker_id,
+                    "status": status or "active",
+                    "active_jobs": active_jobs,
+                },
+            )
+            return True
+    return False
 
 
 def set_worker_status(worker_id: str, status: str) -> bool:
@@ -703,7 +962,17 @@ def set_worker_status(worker_id: str, status: str) -> bool:
                 _SET_WORKER_STATUS_SQL,
                 (status, status, normalized_worker_id),
             )
-            return bool(cursor.rowcount > 0)
+            updated = bool(cursor.rowcount > 0)
+        if updated:
+            publish_event(
+                "worker_heartbeat",
+                {
+                    "worker_id": normalized_worker_id,
+                    "status": status,
+                },
+            )
+            return True
+    return False
 
 
 def extend_job_lease(
@@ -845,11 +1114,17 @@ def reap_expired_leases(*, limit: int = 100) -> ReapResult:
             reaped_attempts: list[int] = []
             requeued_ids: list[UUID] = []
             dead_ids: list[UUID] = []
+            reaped_meta: list[tuple[UUID, int, str, str, str]] = []
 
-            for job_id, attempt_num, new_state in updated_rows:
+            for job_id, attempt_num, new_state, queue_name, task_name in updated_rows:
+                attempt_int = int(attempt_num)
+                state_str = str(new_state)
+                q_str = str(queue_name)
+                t_str = str(task_name)
                 reaped_job_ids.append(job_id)
-                reaped_attempts.append(int(attempt_num))
-                if new_state == "dead":
+                reaped_attempts.append(attempt_int)
+                reaped_meta.append((job_id, attempt_int, state_str, q_str, t_str))
+                if state_str == "dead":
                     dead_ids.append(job_id)
                 else:
                     requeued_ids.append(job_id)
@@ -859,8 +1134,472 @@ def reap_expired_leases(*, limit: int = 100) -> ReapResult:
                 (reaped_job_ids, reaped_attempts),
             )
 
+        record_lease_expirations(len(reaped_job_ids))
+        for job_id, attempt_int, state_str, q_str, t_str in reaped_meta:
+            record_job_finished(q_str, t_str, "lost")
+            if state_str == "dead":
+                publish_event(
+                    "job_failed",
+                    {
+                        "job_id": str(job_id),
+                        "queue": q_str,
+                        "task": t_str,
+                        "state": "dead",
+                        "attempt": attempt_int,
+                        "reason": "lease_expired",
+                        "error": "lease expired; max attempts exhausted",
+                    },
+                )
+            else:
+                publish_event(
+                    "job_updated",
+                    {
+                        "job_id": str(job_id),
+                        "queue": q_str,
+                        "task": t_str,
+                        "state": "queued",
+                        "attempt": attempt_int,
+                        "reason": "lease_expired",
+                    },
+                )
+
     return ReapResult(
         requeued_ids=requeued_ids,
         dead_ids=dead_ids,
         total_reaped=len(reaped_job_ids),
     )
+
+
+def ack_job_timed_out(
+    job_id: UUID,
+    expected_attempt: int,
+    *,
+    error: str,
+    retry_delay_s: float | None = None,
+) -> str:
+    """Atomically transition a timed-out running job under the fencing guard.
+
+    Marks the active attempt ``timed_out`` and transitions the job to ``queued``
+    (with exponential jitter backoff) or ``dead`` when attempts are exhausted.
+    Returns ``'queued'``, ``'dead'``, or ``'fenced'``.
+    """
+    attempt_num = _validate_expected_attempt(expected_attempt)
+    if retry_delay_s is not None and retry_delay_s < 0:
+        raise ValueError("retry_delay_s must be non-negative.")
+    delay_s = (
+        float(retry_delay_s) if retry_delay_s is not None else compute_retry_delay_s(attempt_num)
+    )
+
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(
+                _ACK_TIMED_OUT_JOB_SQL,
+                (delay_s, error, job_id, attempt_num),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                logger.warning(
+                    "fenced_stale_ack",
+                    action="timed_out",
+                    job_id=str(job_id),
+                    expected_attempt=attempt_num,
+                )
+                return "fenced"
+
+            new_state = str(row[0])
+            run_at: datetime = row[1]
+            queue_name = str(row[2])
+            task_name = str(row[3])
+            recorded_delay = None if new_state == "dead" else delay_s
+            cursor.execute(
+                _ACK_TIMED_OUT_ATTEMPT_SQL,
+                (error, recorded_delay, job_id, attempt_num),
+            )
+            att_row = cursor.fetchone()
+            duration_s = (int(att_row[0]) / 1000.0) if att_row and att_row[0] is not None else 0.0
+
+        record_job_finished(queue_name, task_name, "timed_out", duration_s)
+        if new_state == "queued":
+            notify_job_available(job_id, queue_name, run_at)
+        publish_event(
+            "job_failed",
+            {
+                "job_id": str(job_id),
+                "queue": queue_name,
+                "task": task_name,
+                "state": new_state,
+                "attempt": attempt_num,
+                "reason": "timed_out",
+                "error": error,
+            },
+        )
+
+    return new_state
+
+
+def cancel_job(job_id: UUID) -> str:
+    """Cancel a queued job immediately or flag a running job for cooperative cancellation.
+
+    Returns ``'cancelled'``, ``'cancelling'``, ``'not_found'``, or ``'terminal'``.
+    """
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(_LOCK_JOB_STATE_SQL, (job_id,))
+            row = cursor.fetchone()
+            if row is None:
+                return "not_found"
+
+            current_state = str(row[0])
+            queue_name = str(row[1])
+            task_name = str(row[2])
+            if current_state == "queued":
+                cursor.execute(_CANCEL_QUEUED_JOB_SQL, (job_id,))
+                record_job_finished(queue_name, task_name, "cancelled")
+                publish_event(
+                    "job_updated",
+                    {
+                        "job_id": str(job_id),
+                        "queue": queue_name,
+                        "task": task_name,
+                        "state": "cancelled",
+                        "reason": "cancelled",
+                    },
+                )
+                return "cancelled"
+            if current_state == "running":
+                cursor.execute(_REQUEST_RUNNING_CANCEL_SQL, (job_id,))
+                publish_event(
+                    "job_updated",
+                    {
+                        "job_id": str(job_id),
+                        "queue": queue_name,
+                        "task": task_name,
+                        "state": "running",
+                        "reason": "cancel_requested",
+                    },
+                )
+                return "cancelling"
+            return "terminal"
+
+
+def replay_job(job_id: UUID) -> str:
+    """Atomically replay a single dead job back to ``queued`` while preserving attempt history.
+
+    Returns ``'queued'``, ``'not_found'``, or ``'not_dead'``.
+    """
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(_LOCK_JOB_STATE_SQL, (job_id,))
+            row = cursor.fetchone()
+            if row is None:
+                return "not_found"
+            if str(row[0]) != "dead":
+                return "not_dead"
+            task_name = str(row[2])
+
+            cursor.execute(_REPLAY_JOB_SQL, (job_id,))
+            updated = cursor.fetchone()
+            if updated is None:
+                return "not_dead"
+            queue_name = str(updated[0])
+            run_at: datetime = updated[1]
+
+        notify_job_available(job_id, queue_name, run_at)
+        publish_event(
+            "job_created",
+            {
+                "job_id": str(job_id),
+                "queue": queue_name,
+                "task": task_name,
+                "state": "queued",
+                "reason": "dlq_replay",
+                "run_at": run_at,
+            },
+        )
+
+    return "queued"
+
+
+def _escape_ilike(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def replay_dead_jobs(
+    *,
+    job_ids: Sequence[UUID] | None = None,
+    queue: str | None = None,
+    task: str | None = None,
+    error: str | None = None,
+    limit: int = 1000,
+) -> list[UUID]:
+    """Atomically replay dead jobs matching ``job_ids`` or filters under ``SKIP LOCKED``."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit must be an integer >= 1.")
+
+    id_list: list[UUID] | None = None
+    if job_ids is not None:
+        id_list = list(job_ids)
+        if not id_list:
+            return []
+
+    queue_param = queue.strip() if queue is not None and queue.strip() else None
+    task_param = task.strip() if task is not None and task.strip() else None
+    error_param = (
+        f"%{_escape_ilike(error.strip())}%" if error is not None and error.strip() else None
+    )
+
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(
+                _REPLAY_DEAD_JOBS_FILTERED_SQL,
+                (
+                    id_list,
+                    id_list,
+                    queue_param,
+                    queue_param,
+                    task_param,
+                    task_param,
+                    error_param,
+                    error_param,
+                    limit,
+                ),
+            )
+            replayed_rows = cursor.fetchall()
+
+        for job_id, queue_name, run_at in replayed_rows:
+            notify_job_available(job_id, str(queue_name), run_at)
+            publish_event(
+                "job_created",
+                {
+                    "job_id": str(job_id),
+                    "queue": str(queue_name),
+                    "state": "queued",
+                    "reason": "dlq_replay",
+                    "run_at": run_at,
+                },
+            )
+
+    return [row[0] for row in replayed_rows]
+
+
+@dataclass(frozen=True, slots=True)
+class DueSchedule:
+    """Locked due cron schedule row returned inside a scheduler tick transaction."""
+
+    id: UUID
+    name: str
+    cron_expression: str
+    task: str
+    queue: str
+    payload: dict[str, Any]
+    last_run_at: datetime | None
+    next_run_at: datetime
+
+
+def claim_due_schedules(*, now: datetime | None = None, limit: int = 100) -> list[DueSchedule]:
+    """Select and lock enabled due schedules inside the caller's active transaction."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit must be an integer >= 1.")
+    reference_now = (now or datetime.now(tz=UTC)).astimezone(UTC)
+
+    with connection.cursor() as cursor:
+        cursor.execute(_CLAIM_DUE_SCHEDULES_SQL, (reference_now, limit))
+        rows = cursor.fetchall()
+
+    schedules: list[DueSchedule] = []
+    for row in rows:
+        raw_payload = row[5]
+        payload = (
+            json.loads(raw_payload) if isinstance(raw_payload, str) else dict(raw_payload or {})
+        )
+        schedules.append(
+            DueSchedule(
+                id=row[0],
+                name=str(row[1]),
+                cron_expression=str(row[2]),
+                task=str(row[3]),
+                queue=str(row[4]),
+                payload=payload,
+                last_run_at=row[6],
+                next_run_at=row[7],
+            )
+        )
+    return schedules
+
+
+def advance_schedule(
+    schedule_id: UUID,
+    *,
+    last_run_at: datetime,
+    next_run_at: datetime,
+    expected_next_run_at: datetime,
+) -> bool:
+    """Advance ``last_run_at`` and ``next_run_at`` inside the active scheduler transaction."""
+    now_utc = datetime.now(tz=UTC)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            _ADVANCE_SCHEDULE_SQL,
+            (
+                last_run_at.astimezone(UTC),
+                next_run_at.astimezone(UTC),
+                now_utc,
+                schedule_id,
+                expected_next_run_at.astimezone(UTC),
+            ),
+        )
+        return bool(cursor.rowcount > 0)
+
+
+def next_pending_wake_at(*, include_schedules: bool = False) -> datetime | None:
+    """Return the earliest future queued job or enabled schedule UTC run timestamp."""
+    candidates: list[datetime] = []
+    with connection.cursor() as cursor:
+        cursor.execute(_NEXT_QUEUED_RUN_AT_SQL)
+        row = cursor.fetchone()
+        if row and row[0] is not None:
+            candidates.append(row[0].astimezone(UTC))
+
+        if include_schedules:
+            cursor.execute(_NEXT_SCHEDULE_RUN_AT_SQL)
+            sched_row = cursor.fetchone()
+            if sched_row and sched_row[0] is not None:
+                candidates.append(sched_row[0].astimezone(UTC))
+
+    return min(candidates) if candidates else None
+
+
+_OVERVIEW_STATS_SQL = """
+WITH window_bounds AS (
+    SELECT clock_timestamp() - (%s * INTERVAL '1 second') AS since_ts
+),
+live_counts AS (
+    SELECT
+        COUNT(*) FILTER (WHERE state = 'queued') AS queued_count,
+        COUNT(*) FILTER (WHERE state = 'running') AS running_count
+    FROM forge_job
+),
+window_outcomes AS (
+    SELECT
+        COUNT(*) FILTER (
+            WHERE state = 'succeeded' AND finished_at >= wb.since_ts
+        ) AS succeeded_count,
+        COUNT(*) FILTER (WHERE state = 'dead' AND finished_at >= wb.since_ts) AS failed_count,
+        COUNT(*) FILTER (
+            WHERE state = 'cancelled' AND finished_at >= wb.since_ts
+        ) AS cancelled_count,
+        COALESCE(
+            PERCENTILE_CONT(0.50) WITHIN GROUP (
+                ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (started_at - run_at)) * 1000.0)
+            ) FILTER (WHERE started_at IS NOT NULL AND started_at >= wb.since_ts),
+            0.0
+        ) AS p50_wait_ms,
+        COALESCE(
+            PERCENTILE_CONT(0.99) WITHIN GROUP (
+                ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (started_at - run_at)) * 1000.0)
+            ) FILTER (WHERE started_at IS NOT NULL AND started_at >= wb.since_ts),
+            0.0
+        ) AS p99_wait_ms
+    FROM forge_job
+    CROSS JOIN window_bounds wb
+),
+alive_workers AS (
+    SELECT COUNT(*) AS workers_alive
+    FROM forge_worker
+    WHERE status IN ('active', 'draining')
+      AND last_heartbeat_at >= clock_timestamp() - INTERVAL '60 seconds'
+)
+SELECT
+    lc.queued_count,
+    lc.running_count,
+    wo.succeeded_count,
+    wo.failed_count,
+    wo.cancelled_count,
+    wo.p50_wait_ms,
+    wo.p99_wait_ms,
+    aw.workers_alive
+FROM live_counts lc
+CROSS JOIN window_outcomes wo
+CROSS JOIN alive_workers aw;
+"""
+
+_QUEUE_DEPTHS_SQL = """
+SELECT q.name, COUNT(j.id) FILTER (WHERE j.state = 'queued')
+FROM forge_queue q
+LEFT JOIN forge_job j ON j.queue = q.name
+GROUP BY q.name;
+"""
+
+_WORKERS_ALIVE_SQL = """
+SELECT COUNT(*)
+FROM forge_worker
+WHERE status IN ('active', 'draining')
+  AND last_heartbeat_at >= clock_timestamp() - INTERVAL '60 seconds';
+"""
+
+
+def get_overview_stats(*, window_s: int = 3600) -> dict[str, Any]:
+    """Compute aggregated queue, throughput, wait percentile, and worker statistics."""
+    if isinstance(window_s, bool) or not isinstance(window_s, int) or window_s < 1:
+        raise ValueError("window_s must be a positive integer.")
+
+    with connection.cursor() as cursor:
+        cursor.execute(_OVERVIEW_STATS_SQL, (window_s,))
+        row = cursor.fetchone()
+
+    queued = int(row[0]) if row else 0
+    running = int(row[1]) if row else 0
+    succeeded = int(row[2]) if row else 0
+    failed = int(row[3]) if row else 0
+    cancelled = int(row[4]) if row else 0
+    p50_wait_ms = float(row[5]) if row and row[5] is not None else 0.0
+    p99_wait_ms = float(row[6]) if row and row[6] is not None else 0.0
+    workers_alive = int(row[7]) if row else 0
+
+    completed_total = succeeded + failed
+    success_rate = (succeeded / completed_total) if completed_total > 0 else 0.0
+    window_minutes = window_s / 60.0
+    throughput_per_min = completed_total / window_minutes
+
+    return {
+        "queued": queued,
+        "running": running,
+        "succeeded": succeeded,
+        "failed": failed,
+        "cancelled": cancelled,
+        "throughput_per_min": round(throughput_per_min, 4),
+        "success_rate": round(success_rate, 6),
+        "p50_wait_ms": round(p50_wait_ms, 3),
+        "p99_wait_ms": round(p99_wait_ms, 3),
+        "queue_depth": queued,
+        "workers_alive": workers_alive,
+    }
+
+
+def refresh_gauge_metrics() -> tuple[dict[str, int], int]:
+    """Query current queue depths and alive worker count and update Prometheus gauges."""
+    with connection.cursor() as cursor:
+        cursor.execute(_QUEUE_DEPTHS_SQL)
+        queue_depths = {str(row[0]): int(row[1]) for row in cursor.fetchall()}
+        cursor.execute(_WORKERS_ALIVE_SQL)
+        worker_row = cursor.fetchone()
+        workers_alive = int(worker_row[0]) if worker_row else 0
+
+    update_gauges(queue_depths, workers_alive)
+    return queue_depths, workers_alive
+
+
+_SET_QUEUE_PAUSED_SQL = """
+UPDATE forge_queue
+SET paused = %s,
+    updated_at = clock_timestamp()
+WHERE name = %s
+RETURNING name;
+"""
+
+
+def set_queue_paused(queue_name: str, *, paused: bool) -> bool:
+    """Pause or resume a queue cleanly. Returns True if the queue existed."""
+    with connection.cursor() as cursor:
+        cursor.execute(_SET_QUEUE_PAUSED_SQL, (paused, queue_name))
+        row = cursor.fetchone()
+    return row is not None

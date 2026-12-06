@@ -7,12 +7,20 @@ import socket
 import threading
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from uuid import uuid4
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 import structlog
 from django.db import connections
 
-from forge.sql import ClaimedJob, claim_jobs, register_worker
+from forge.observability import capture_unexpected_worker_exception
+from forge.sql import (
+    ClaimedJob,
+    ack_job_timed_out,
+    claim_jobs,
+    next_pending_wake_at,
+    register_worker,
+)
 from forge.worker.executor import ExecutionResult, execute_job_in_worker_thread
 from forge.worker.heartbeat import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
@@ -48,6 +56,8 @@ class WorkerRunner:
         shutdown_timeout_s: float = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
         enable_heartbeat: bool = True,
         enable_reaper: bool = True,
+        wakeup_event: threading.Event | None = None,
+        include_schedules_in_wakeup: bool = False,
     ) -> None:
         if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
             raise ValueError("concurrency must be an integer >= 1.")
@@ -78,11 +88,15 @@ class WorkerRunner:
         self.shutdown_timeout_s = float(shutdown_timeout_s)
         self.enable_heartbeat = enable_heartbeat
         self.enable_reaper = enable_reaper
+        self._wakeup_event = wakeup_event
+        self._include_schedules_in_wakeup = include_schedules_in_wakeup
 
         self._stop_event = threading.Event()
         self._run_started = False
         self._run_finished_event = threading.Event()
         self._tracker = ActiveJobTracker()
+        self._timers_lock = threading.Lock()
+        self._timeout_timers: dict[tuple[UUID, int], threading.Timer] = {}
         self._executor: ThreadPoolExecutor | None = None
         self._heartbeat_service: HeartbeatService | None = None
         self._reaper_service: LeaseReaperService | None = None
@@ -99,6 +113,14 @@ class WorkerRunner:
         for fut in done:
             exc = fut.exception()
             if exc is not None:
+                capture_unexpected_worker_exception(
+                    exc,
+                    job_id="unknown",
+                    task="unknown",
+                    queue=",".join(self.queues),
+                    attempt=0,
+                    worker_id=self.worker_id,
+                )
                 logger.exception(
                     "worker_future_failed",
                     worker_id=self.worker_id,
@@ -110,16 +132,105 @@ class WorkerRunner:
         self._reap_completed_futures()
         return max(0, self.concurrency - self._tracker.running_count)
 
-    def _submit_job(self, executor: ThreadPoolExecutor, job: ClaimedJob) -> None:
-        fut: Future[ExecutionResult] = executor.submit(execute_job_in_worker_thread, job)
-        self._tracker.add(job.id, job.attempts, fut)
-        fut.add_done_callback(
-            lambda done_fut: self._tracker.remove(
-                job.id,
-                done_fut,
-                expected_attempt=job.attempts,
+    def _handle_job_timeout(
+        self,
+        job_id: UUID,
+        attempt: int,
+        timeout_s: int,
+        timed_out_flag: threading.Event,
+    ) -> None:
+        """Record a soft timeout in PostgreSQL and stop heartbeating the timed-out attempt."""
+        timed_out_flag.set()
+        if self._stop_event.is_set():
+            return
+        connections.close_all()
+        try:
+            new_state = ack_job_timed_out(
+                job_id,
+                attempt,
+                error=f"Soft timeout exceeded after {timeout_s}s",
             )
+            self._tracker.mark_lease_lost(job_id, attempt)
+            logger.warning(
+                "job_soft_timeout",
+                worker_id=self.worker_id,
+                job_id=str(job_id),
+                attempt=attempt,
+                timeout_s=timeout_s,
+                new_state=new_state,
+            )
+            if new_state == "queued" and self._wakeup_event is not None:
+                self._wakeup_event.set()
+        except Exception:
+            logger.exception(
+                "job_soft_timeout_failed",
+                worker_id=self.worker_id,
+                job_id=str(job_id),
+                attempt=attempt,
+            )
+        finally:
+            connections.close_all()
+
+    def _on_job_done(
+        self,
+        job_id: UUID,
+        attempt: int,
+        done_fut: Future[ExecutionResult],
+        timer: threading.Timer,
+    ) -> None:
+        timer.cancel()
+        with self._timers_lock:
+            self._timeout_timers.pop((job_id, attempt), None)
+        self._tracker.remove(job_id, done_fut, expected_attempt=attempt)
+        if self._wakeup_event is not None:
+            self._wakeup_event.set()
+
+    def _submit_job(self, executor: ThreadPoolExecutor, job: ClaimedJob) -> None:
+        timed_out_flag = threading.Event()
+        cancel_event = threading.Event()
+        fut: Future[ExecutionResult] = executor.submit(
+            execute_job_in_worker_thread,
+            job,
+            cancel_event=cancel_event,
+            timed_out_flag=timed_out_flag,
         )
+        self._tracker.add(job.id, job.attempts, fut)
+        timer = threading.Timer(
+            float(job.timeout_s),
+            self._handle_job_timeout,
+            args=(job.id, job.attempts, job.timeout_s, timed_out_flag),
+        )
+        timer.daemon = True
+        with self._timers_lock:
+            self._timeout_timers[(job.id, job.attempts)] = timer
+        timer.start()
+        fut.add_done_callback(
+            lambda done_fut: self._on_job_done(job.id, job.attempts, done_fut, timer)
+        )
+
+    def _compute_idle_wait_s(self) -> float:
+        wait_s = self.poll_interval_s
+        try:
+            next_wake = next_pending_wake_at(
+                include_schedules=self._include_schedules_in_wakeup,
+            )
+            if next_wake is not None:
+                delta = max(0.01, (next_wake - datetime.now(tz=UTC)).total_seconds())
+                wait_s = min(wait_s, delta)
+        except Exception:
+            logger.warning("next_wake_query_failed", worker_id=self.worker_id)
+        return wait_s
+
+    def _wait_for_wakeup_or_stop(self, wait_s: float) -> None:
+        if self._wakeup_event is None:
+            self._stop_event.wait(timeout=wait_s)
+            return
+        remaining = wait_s
+        while remaining > 0 and not self._stop_event.is_set():
+            chunk = min(remaining, 0.25)
+            if self._wakeup_event.wait(timeout=chunk):
+                return
+            remaining -= chunk
 
     def run_once(self) -> int:
         """Claim and submit up to available capacity; return number of claimed jobs."""
@@ -192,13 +303,29 @@ class WorkerRunner:
         )
         try:
             while not self._stop_event.is_set():
-                claimed_count = self.run_once()
+                if self._wakeup_event is not None:
+                    self._wakeup_event.clear()
+                try:
+                    claimed_count = self.run_once()
+                except Exception as exc:
+                    logger.warning(
+                        "worker_claim_iteration_failed",
+                        worker_id=self.worker_id,
+                        error=str(exc),
+                    )
+                    connections.close_all()
+                    self._stop_event.wait(timeout=self.poll_interval_s)
+                    continue
                 if self._stop_event.is_set():
                     break
                 if claimed_count == 0 or self._available_slots() == 0:
-                    self._stop_event.wait(timeout=self.poll_interval_s)
+                    self._wait_for_wakeup_or_stop(self._compute_idle_wait_s())
         finally:
             try:
+                with self._timers_lock:
+                    for active_timer in self._timeout_timers.values():
+                        active_timer.cancel()
+                    self._timeout_timers.clear()
                 if self._shutdown_coordinator is not None:
                     self._shutdown_coordinator.shutdown()
                 has_stuck_futures = any(not fut.done() for fut in self._tracker.snapshot_futures())

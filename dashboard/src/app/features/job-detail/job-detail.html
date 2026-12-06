@@ -1,0 +1,163 @@
+<div class="page-header">
+  <div>
+    <div class="breadcrumb">
+      <a routerLink="/jobs">Jobs</a> / <span class="mono">{{ id() }}</span>
+    </div>
+    <h1>Job Detail</h1>
+  </div>
+
+  <div class="header-actions">
+    @if (canCancel()) {
+      <span [matTooltip]="auth.isDemo() ? 'Disabled in read-only demo mode' : 'Cancel this job'">
+        <button
+          mat-stroked-button
+          color="warn"
+          type="button"
+          [disabled]="auth.isDemo() || acting()"
+          (click)="confirmCancel()"
+        >
+          <mat-icon aria-hidden="true">cancel</mat-icon>
+          Cancel Job
+        </button>
+      </span>
+    }
+
+    @if (canRetry()) {
+      <span [matTooltip]="auth.isDemo() ? 'Disabled in read-only demo mode' : 'Retry dead job'">
+        <button
+          mat-flat-button
+          color="primary"
+          type="button"
+          [disabled]="auth.isDemo() || acting()"
+          (click)="confirmRetry()"
+        >
+          <mat-icon aria-hidden="true">replay</mat-icon>
+          Retry Job
+        </button>
+      </span>
+    }
+
+    <button mat-stroked-button type="button" (click)="loadJob()">
+      <mat-icon aria-hidden="true">refresh</mat-icon>
+      Refresh
+    </button>
+  </div>
+</div>
+
+@if (loading() && !job()) {
+  <app-state-panel mode="loading" message="Loading job details…" />
+} @else if (error() && !job()) {
+  <app-state-panel mode="error" [message]="error()" (retry)="loadJob()" />
+} @else if (job(); as j) {
+  <div class="detail-grid">
+    <div class="panel-card">
+      <h2 class="panel-title">Metadata</h2>
+      <dl class="meta-list">
+        <dt>Job ID</dt>
+        <dd class="mono">{{ j.id }}</dd>
+
+        <dt>Task</dt>
+        <dd class="mono">{{ j.task }}</dd>
+
+        <dt>Queue</dt>
+        <dd>{{ j.queue }}</dd>
+
+        <dt>State</dt>
+        <dd>
+          <app-status-badge [status]="j.state" />
+          @if (j.cancel_requested && j.state === 'running') {
+            <span class="muted"> (cancel requested)</span>
+          }
+        </dd>
+
+        <dt>Priority</dt>
+        <dd>{{ j.priority }}</dd>
+
+        <dt>Attempts</dt>
+        <dd>{{ j.attempts }} / {{ j.max_attempts }} (replays: {{ j.replay_count }})</dd>
+
+        <dt>Current Worker</dt>
+        <dd class="mono">{{ j.worker_id || '—' }}</dd>
+
+        <dt>Created</dt>
+        <dd>{{ j.created_at | date: 'medium' }}</dd>
+
+        <dt>Started</dt>
+        <dd>{{ j.started_at ? (j.started_at | date: 'medium') : '—' }}</dd>
+
+        <dt>Finished</dt>
+        <dd>{{ j.finished_at ? (j.finished_at | date: 'medium') : '—' }}</dd>
+
+        <dt>Last Error</dt>
+        <dd [class.error-text]="!!j.last_error">{{ j.last_error || '—' }}</dd>
+      </dl>
+    </div>
+
+    <div class="json-stack">
+      <div class="panel-card">
+        <h2 class="panel-title">Payload (sensitive fields redacted)</h2>
+        <pre class="json-view">{{ redactedPayload() | json }}</pre>
+      </div>
+
+      <div class="panel-card">
+        <h2 class="panel-title">Result (sensitive fields redacted)</h2>
+        @if (redactedResult() !== null) {
+          <pre class="json-view">{{ redactedResult() | json }}</pre>
+        } @else {
+          <p class="muted">No result recorded.</p>
+        }
+      </div>
+    </div>
+  </div>
+
+  <section class="panel-card timeline-section">
+    <h2 class="panel-title">Attempt History ({{ j.attempt_history.length }})</h2>
+
+    @if (j.attempt_history.length === 0) {
+      <p class="muted">No worker attempts have started for this job yet.</p>
+    } @else {
+      <div class="timeline">
+        @for (attempt of j.attempt_history; track attempt.id) {
+          <article class="attempt-card">
+            <div class="attempt-head">
+              <div>
+                <strong>Attempt #{{ attempt.attempt_number }}</strong>
+                <span class="muted"> (generation {{ attempt.generation }})</span>
+              </div>
+              <app-status-badge [status]="attempt.outcome" />
+            </div>
+
+            <div class="attempt-meta muted">
+              <span
+                >Worker: <code class="mono">{{ attempt.worker_id || '—' }}</code></span
+              >
+              <span>Started: {{ attempt.started_at | date: 'medium' }}</span>
+              <span>
+                Finished: {{ attempt.finished_at ? (attempt.finished_at | date: 'medium') : '—' }}
+              </span>
+              <span>
+                Duration:
+                {{
+                  attempt.duration_ms !== null
+                    ? (attempt.duration_ms | number: '1.0-1') + ' ms'
+                    : '—'
+                }}
+              </span>
+              @if (attempt.retry_delay_s !== null) {
+                <span>Retry delay: {{ attempt.retry_delay_s | number: '1.1-2' }}s</span>
+              }
+            </div>
+
+            @if (attempt.error) {
+              <p class="error-text attempt-error">{{ attempt.error }}</p>
+            }
+
+            @if (attempt.traceback) {
+              <pre class="json-view">{{ attempt.traceback }}</pre>
+            }
+          </article>
+        }
+      </div>
+    }
+  </section>
+}

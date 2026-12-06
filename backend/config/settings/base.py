@@ -14,6 +14,8 @@ from urllib.parse import unquote, urlparse
 import structlog
 from django.core.exceptions import ImproperlyConfigured
 
+from forge.observability import configure_sentry
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 
@@ -83,6 +85,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "corsheaders",
     "channels",
     "forge.apps.ForgeConfig",
     "api.apps.ApiConfig",
@@ -91,6 +94,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -141,6 +145,17 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 FORGE_MODE = os.environ.get("FORGE_MODE", "distributed").strip().lower()
+TASKFORGE_ENABLE_DEMO = os.environ.get("TASKFORGE_ENABLE_DEMO", "false").lower() == "true"
+
+DATA_UPLOAD_MAX_MEMORY_SIZE = int(os.environ.get("DATA_UPLOAD_MAX_MEMORY_SIZE", "1048576"))
+X_FRAME_OPTIONS = "DENY"
+CORS_ALLOWED_ORIGINS = get_env_list("CORS_ALLOWED_ORIGINS")
+
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels.layers.InMemoryChannelLayer",
+    }
+}
 
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": [
@@ -165,6 +180,7 @@ REST_FRAMEWORK = {
         "enqueue": "600/min",
         "auth_login": "20/min",
         "api_keys": "30/min",
+        "demo_burst": "10/min",
     },
     "EXCEPTION_HANDLER": "api.exceptions.taskforge_exception_handler",
 }
@@ -225,3 +241,5 @@ LOGGING = {
         "api": {"handlers": ["console"], "level": LOG_LEVEL, "propagate": False},
     },
 }
+
+configure_sentry()

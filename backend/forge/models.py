@@ -88,6 +88,7 @@ class Job(models.Model):
     priority = models.IntegerField(default=0)
     run_at = models.DateTimeField(default=timezone.now)
     attempts = models.PositiveIntegerField(default=0)
+    replay_count = models.PositiveIntegerField(default=0)
     max_attempts = models.PositiveIntegerField(default=3)
     timeout_s = models.PositiveIntegerField(default=300)
     idempotency_key = models.CharField(max_length=255, null=True, blank=True)  # noqa: DJ001
@@ -110,6 +111,10 @@ class Job(models.Model):
             models.CheckConstraint(
                 condition=Q(attempts__gte=0),
                 name="chk_job_attempts_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(replay_count__gte=0),
+                name="chk_job_replay_count_gte_0",
             ),
             models.CheckConstraint(
                 condition=Q(max_attempts__gte=1),
@@ -140,6 +145,14 @@ class Job(models.Model):
                 fields=["state", "-created_at"],
                 name="idx_job_state_created",
             ),
+            models.Index(
+                fields=["queue", "state", "-id"],
+                name="idx_job_queue_state_id",
+            ),
+            models.Index(
+                fields=["task", "state"],
+                name="idx_job_task_state",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -156,6 +169,7 @@ class Attempt(models.Model):
         related_name="attempt_records",
     )
     attempt_number = models.PositiveIntegerField()
+    generation = models.PositiveIntegerField(default=0)
     worker_id = models.CharField(max_length=255)
     started_at = models.DateTimeField(default=timezone.now)
     finished_at = models.DateTimeField(null=True, blank=True)
@@ -173,12 +187,16 @@ class Attempt(models.Model):
         db_table = "forge_attempt"
         constraints = [
             models.UniqueConstraint(
-                fields=["job", "attempt_number"],
-                name="uq_attempt_job_number",
+                fields=["job", "generation", "attempt_number"],
+                name="uq_attempt_job_generation_number",
             ),
             models.CheckConstraint(
                 condition=Q(attempt_number__gte=1),
                 name="chk_attempt_number_gte_1",
+            ),
+            models.CheckConstraint(
+                condition=Q(generation__gte=0),
+                name="chk_attempt_generation_gte_0",
             ),
             models.CheckConstraint(
                 condition=Q(outcome__in=AttemptOutcome.values),

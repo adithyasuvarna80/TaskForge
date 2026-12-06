@@ -1,0 +1,106 @@
+<div class="page-header">
+  <div>
+    <h1>Schedules</h1>
+    <p class="page-subtitle">Leader-elected UTC cron definitions and next scheduled run times</p>
+  </div>
+
+  <div class="header-actions">
+    <span [matTooltip]="auth.isDemo() ? 'Disabled in read-only demo mode' : 'Create cron schedule'">
+      <button
+        mat-flat-button
+        color="primary"
+        type="button"
+        [disabled]="auth.isDemo()"
+        (click)="openCreateDialog()"
+      >
+        <mat-icon aria-hidden="true">add</mat-icon>
+        New Schedule
+      </button>
+    </span>
+
+    <button mat-stroked-button type="button" (click)="loadSchedules()">
+      <mat-icon aria-hidden="true">refresh</mat-icon>
+      Refresh
+    </button>
+  </div>
+</div>
+
+@if (loading() && schedules().length === 0) {
+  <app-state-panel mode="loading" message="Loading schedules…" />
+} @else if (error() && schedules().length === 0) {
+  <app-state-panel mode="error" [message]="error()" (retry)="loadSchedules()" />
+} @else if (schedules().length === 0) {
+  <app-state-panel
+    mode="empty"
+    emptyIcon="schedule"
+    message="No recurring schedules defined yet."
+  />
+} @else {
+  <div class="table-scroll">
+    <table class="tf-table">
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col">Cron</th>
+          <th scope="col">Task</th>
+          <th scope="col">Queue</th>
+          <th scope="col">Enabled</th>
+          <th scope="col">Next 3 Runs (UTC)</th>
+          <th scope="col">Last Run</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (s of schedules(); track s.id) {
+          <tr>
+            <td>
+              <strong>{{ s.name }}</strong>
+            </td>
+            <td class="mono">{{ s.cron_expression }}</td>
+            <td class="mono">{{ s.task }}</td>
+            <td>{{ s.queue }}</td>
+            <td>
+              <mat-slide-toggle
+                [checked]="s.enabled"
+                [disabled]="auth.isDemo()"
+                [attr.aria-label]="'Toggle schedule ' + s.name"
+                (change)="toggleEnabled(s, $event.checked)"
+              />
+            </td>
+            <td>
+              <ul class="runs-list">
+                @for (runTs of s.next_runs.slice(0, 3); track $index) {
+                  <li class="mono">{{ runTs | date: 'short' : 'UTC' }}</li>
+                }
+              </ul>
+            </td>
+            <td>{{ s.last_run_at ? (s.last_run_at | date: 'short') : '—' }}</td>
+            <td>
+              <div class="row-actions">
+                <button
+                  mat-icon-button
+                  type="button"
+                  [disabled]="auth.isDemo()"
+                  [attr.aria-label]="'Edit schedule ' + s.name"
+                  (click)="openEditDialog(s)"
+                >
+                  <mat-icon>edit</mat-icon>
+                </button>
+                <button
+                  mat-icon-button
+                  color="warn"
+                  type="button"
+                  [disabled]="auth.isDemo()"
+                  [attr.aria-label]="'Delete schedule ' + s.name"
+                  (click)="confirmDelete(s)"
+                >
+                  <mat-icon>delete</mat-icon>
+                </button>
+              </div>
+            </td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+}

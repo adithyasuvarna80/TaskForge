@@ -1,0 +1,82 @@
+<div class="page-header">
+  <div>
+    <h1>Queues</h1>
+    <p class="page-subtitle">Queue depth, failure rates, and worker consumption controls</p>
+  </div>
+
+  <div class="header-actions">
+    <button mat-stroked-button type="button" (click)="loadQueues()">
+      <mat-icon aria-hidden="true">refresh</mat-icon>
+      Refresh
+    </button>
+  </div>
+</div>
+
+@if (loading() && queues().length === 0) {
+  <app-state-panel mode="loading" message="Loading queues…" />
+} @else if (error() && queues().length === 0) {
+  <app-state-panel mode="error" [message]="error()" (retry)="loadQueues()" />
+} @else if (queues().length === 0) {
+  <app-state-panel mode="empty" emptyIcon="layers" message="No queues found yet." />
+} @else {
+  <div class="table-scroll">
+    <table class="tf-table">
+      <thead>
+        <tr>
+          <th scope="col">Queue</th>
+          <th scope="col">Queued</th>
+          <th scope="col">Running</th>
+          <th scope="col">Failed (Dead)</th>
+          <th scope="col">Failure Rate</th>
+          <th scope="col">Status</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (queue of queues(); track queue.name) {
+          <tr>
+            <td>
+              <a [routerLink]="['/jobs']" [queryParams]="{ queue: queue.name }" class="queue-link">
+                <strong>{{ queue.name }}</strong>
+              </a>
+            </td>
+            <td>{{ queue.counts.queued | number }}</td>
+            <td>{{ queue.counts.running | number }}</td>
+            <td>{{ queue.counts.dead | number }}</td>
+            <td>{{ failureRate(queue) | number: '1.1-1' }}%</td>
+            <td>
+              <app-status-badge
+                [status]="queue.paused ? 'paused' : 'active'"
+                [label]="queue.paused ? 'Paused' : 'Active'"
+              />
+            </td>
+            <td>
+              <span
+                [matTooltip]="
+                  auth.isDemo()
+                    ? 'Disabled in read-only demo mode'
+                    : queue.paused
+                      ? 'Resume consuming jobs from this queue'
+                      : 'Pause consuming jobs from this queue'
+                "
+              >
+                <button
+                  mat-stroked-button
+                  type="button"
+                  [color]="queue.paused ? 'primary' : 'warn'"
+                  [disabled]="auth.isDemo() || mutatingQueue() === queue.name"
+                  (click)="toggleQueuePause(queue)"
+                >
+                  <mat-icon aria-hidden="true">
+                    {{ queue.paused ? 'play_arrow' : 'pause' }}
+                  </mat-icon>
+                  {{ queue.paused ? 'Resume' : 'Pause' }}
+                </button>
+              </span>
+            </td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+}

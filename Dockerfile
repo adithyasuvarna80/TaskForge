@@ -11,7 +11,12 @@ COPY backend/pyproject.toml /app/pyproject.toml
 COPY backend/ /app/
 
 RUN pip install --upgrade pip \
-    && pip install --no-cache-dir -e ".[dev]"
+    && pip install --no-cache-dir -e ".[dev,loadtest]" \
+    && groupadd --system taskforge \
+    && useradd --system --gid taskforge --create-home taskforge \
+    && chown -R taskforge:taskforge /app
+
+USER taskforge
 
 EXPOSE 8000
 

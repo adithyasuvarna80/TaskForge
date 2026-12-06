@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from django.db import connection, transaction
 
+from forge.events import notify_job_available, publish_event
 from forge.ids import uuid7
+from forge.metrics import record_job_enqueued
 from forge.models import Job, JobState, Queue
 
 _ENSURE_QUEUE_SQL = """
@@ -35,6 +38,7 @@ INSERT INTO forge_job (
     priority,
     run_at,
     attempts,
+    replay_count,
     max_attempts,
     timeout_s,
     idempotency_key,
@@ -42,7 +46,7 @@ INSERT INTO forge_job (
     created_at
 )
 VALUES (
-    %s, %s, %s, %s::jsonb, %s, %s, %s, 0, %s, %s, %s, FALSE, %s
+    %s, %s, %s, %s::jsonb, %s, %s, %s, 0, 0, %s, %s, %s, FALSE, %s
 )
 RETURNING id;
 """
@@ -57,6 +61,7 @@ INSERT INTO forge_job (
     priority,
     run_at,
     attempts,
+    replay_count,
     max_attempts,
     timeout_s,
     idempotency_key,
@@ -64,7 +69,7 @@ INSERT INTO forge_job (
     created_at
 )
 VALUES (
-    %s, %s, %s, %s::jsonb, %s, %s, %s, 0, %s, %s, %s, FALSE, %s
+    %s, %s, %s, %s::jsonb, %s, %s, %s, 0, 0, %s, %s, %s, FALSE, %s
 )
 ON CONFLICT (queue, idempotency_key) WHERE idempotency_key IS NOT NULL
 DO NOTHING
@@ -116,6 +121,8 @@ def _resolve_run_at(
     if run_at is not None and delay_seconds is not None:
         raise ValueError("Provide either run_at or delay_seconds, not both.")
     if delay_seconds is not None:
+        if isinstance(delay_seconds, bool) or not math.isfinite(delay_seconds):
+            raise ValueError("delay_seconds must be a finite non-negative number.")
         if delay_seconds < 0:
             raise ValueError("delay_seconds must be non-negative.")
         return now + timedelta(seconds=delay_seconds)
@@ -197,7 +204,20 @@ def enqueue_with_status(
             inserted = cursor.fetchone()
 
         if inserted is not None:
-            return Job.objects.select_related("queue").get(pk=inserted[0]), True
+            job = Job.objects.select_related("queue").get(pk=inserted[0])
+            record_job_enqueued(job.queue_id, job.task)
+            notify_job_available(job.id, job.queue_id, job.run_at)
+            publish_event(
+                "job_created",
+                {
+                    "job_id": str(job.id),
+                    "queue": job.queue_id,
+                    "task": job.task,
+                    "state": job.state,
+                    "run_at": job.run_at,
+                },
+            )
+            return job, True
 
         assert validated_key is not None
         existing = Job.objects.select_related("queue").get(
