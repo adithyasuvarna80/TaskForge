@@ -13,7 +13,7 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatButtonToggleModule } from '@angular/material/button-toggle';
 import { MatIconModule } from '@angular/material/icon';
 import { RouterLink } from '@angular/router';
-import { forkJoin } from 'rxjs';
+import { EMPTY, Subject, catchError, forkJoin, map, switchMap } from 'rxjs';
 import { ApiService } from '../../core/api.service';
 import { EventsService } from '../../core/events.service';
 import { OverviewStats, QueueInfo, RealtimeEvent, WorkerInfo } from '../../core/models';
@@ -60,6 +60,8 @@ export class Overview implements OnInit {
   protected readonly recentEvents = signal<RealtimeEvent[]>([]);
   protected readonly throughputSeries = signal<ThroughputBucket[]>([]);
 
+  private readonly loadRequests$ = new Subject<{ silent: boolean; requestId: number }>();
+  private requestCounter = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   protected readonly throughputChartOption = computed<ChartOption>(() => {
@@ -156,6 +158,40 @@ export class Overview implements OnInit {
   });
 
   ngOnInit(): void {
+    this.loadRequests$
+      .pipe(
+        switchMap((req) => {
+          if (!req.silent) {
+            this.loading.set(true);
+          }
+          this.error.set(null);
+          return forkJoin({
+            stats: this.api.getStatsOverview(this.window()),
+            queues: this.api.getQueues(),
+            workers: this.api.getWorkers(),
+          }).pipe(
+            map((data) => ({ requestId: req.requestId, ...data })),
+            catchError((err: { error?: { detail?: string } }) => {
+              if (req.requestId === this.requestCounter) {
+                this.loading.set(false);
+                this.error.set(err.error?.detail || 'Failed to load live overview telemetry.');
+              }
+              return EMPTY;
+            }),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(({ requestId, stats, queues, workers }) => {
+        if (requestId !== this.requestCounter) {
+          return;
+        }
+        this.loading.set(false);
+        this.stats.set(stats);
+        this.queues.set(queues.results);
+        this.workers.set(workers.results);
+      });
+
     this.loadOverview();
 
     this.events.events$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((batch) => {
@@ -175,44 +211,12 @@ export class Overview implements OnInit {
   }
 
   loadOverview(silent = false): void {
-    if (!silent) {
-      this.loading.set(true);
+    if (!silent && this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
     }
-    this.error.set(null);
-
-    forkJoin({
-      stats: this.api.getStatsOverview(this.window()),
-      queues: this.api.getQueues(),
-      workers: this.api.getWorkers(),
-    }).subscribe({
-      next: ({ stats, queues, workers }) => {
-        this.loading.set(false);
-        this.stats.set(stats);
-        this.queues.set(queues.results);
-        this.workers.set(workers.results);
-
-        if (this.throughputSeries().length === 0) {
-          const label = new Date().toLocaleTimeString([], {
-            hour12: false,
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          });
-          this.throughputSeries.set([
-            {
-              label,
-              completed: stats.succeeded,
-              failed: stats.failed,
-              enqueued: stats.queued,
-            },
-          ]);
-        }
-      },
-      error: (err: { error?: { detail?: string } }) => {
-        this.loading.set(false);
-        this.error.set(err.error?.detail || 'Failed to load live overview telemetry.');
-      },
-    });
+    const requestId = ++this.requestCounter;
+    this.loadRequests$.next({ silent, requestId });
   }
 
   protected isStaleWorker(worker: WorkerInfo): boolean {

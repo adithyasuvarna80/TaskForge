@@ -65,8 +65,16 @@ export class EventsService {
     this.clearReconnectTimer();
     this.manuallyClosed = false;
 
-    if (this.socket && this.socket.readyState <= WebSocket.OPEN) {
-      this.socket.close();
+    if (this.socket) {
+      const staleSocket = this.socket;
+      staleSocket.onopen = null;
+      staleSocket.onmessage = null;
+      staleSocket.onerror = null;
+      staleSocket.onclose = null;
+      this.socket = null;
+      if (staleSocket.readyState <= WebSocket.OPEN) {
+        staleSocket.close();
+      }
     }
 
     this.connectionState.set(this.retryAttempt > 0 ? 'reconnecting' : 'connecting');
@@ -77,11 +85,17 @@ export class EventsService {
       this.socket = ws;
 
       ws.onopen = () => {
+        if (this.socket !== ws) {
+          return;
+        }
         this.retryAttempt = 0;
         this.connectionState.set('connected');
       };
 
       ws.onmessage = (message) => {
+        if (this.socket !== ws) {
+          return;
+        }
         try {
           const parsed = JSON.parse(String(message.data)) as RealtimeEvent;
           if (parsed && parsed.type) {
@@ -93,12 +107,25 @@ export class EventsService {
       };
 
       ws.onerror = () => {
+        if (this.socket !== ws) {
+          return;
+        }
         // Error handler triggers close; backoff reconnect handled cleanly in onclose.
       };
 
       ws.onclose = () => {
+        if (this.manuallyClosed) {
+          if (this.socket === ws) {
+            this.socket = null;
+          }
+          this.connectionState.set('disconnected');
+          return;
+        }
+        if (this.socket !== ws) {
+          return;
+        }
         this.socket = null;
-        if (this.manuallyClosed || !this.auth.accessToken()) {
+        if (!this.auth.accessToken()) {
           this.connectionState.set('disconnected');
           return;
         }
@@ -114,9 +141,10 @@ export class EventsService {
     this.manuallyClosed = true;
     this.clearReconnectTimer();
     this.retryAttempt = 0;
-    if (this.socket) {
-      this.socket.close();
-      this.socket = null;
+    const active = this.socket;
+    this.socket = null;
+    if (active && active.readyState <= WebSocket.OPEN) {
+      active.close();
     }
     this.connectionState.set('disconnected');
   }
